@@ -10,6 +10,8 @@
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx9.h"
 #include "MinHook.h"
+#include "ui/input_gate.hpp"
+#include <atomic>
 
 #include <d3d9.h>
 #include <cmath>
@@ -25,7 +27,7 @@ HWND g_hwnd = nullptr;
 WNDPROC g_orig_wndproc = nullptr;
 bool g_initialized = false;
 bool g_menu_open = false; // F8 toggles developer diagnostic overlay
-CoopScreen g_coop_screen = CoopScreen::Closed;
+std::atomic<CoopScreen> g_coop_screen{CoopScreen::Closed};
 int  g_selected_skin = -1; // -1 = auto by player_id % 4
 int  g_selected_level_idx = 0; // 0: Campaign (Continue), 1: Tutorial (rm 2), 2: Saved Room
 
@@ -45,9 +47,6 @@ UINT WINAPI hook_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDa
             return sizeof(RAWINPUT);
         }
     }
-    if (g_coop_screen != CoopScreen::Closed && hRawInput != g_fake_raw_handle) {
-        return static_cast<UINT>(-1); // Block game raw input while Co-op menu is open
-    }
     return p_orig_get_raw_input ? p_orig_get_raw_input(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader) : static_cast<UINT>(-1);
 }
 
@@ -55,14 +54,95 @@ char g_nick_buf[24] = "Player";
 char g_ip_buf[64] = "127.0.0.1";
 int  g_port = DEFAULT_PORT;
 
+constexpr UINT kRefreshInput = WM_APP + 0x4C2;
+InputGate g_raw_keys, g_window_keys, g_mouse_buttons, g_window_mouse_buttons;
+bool g_keyboard_blocked = false, g_mouse_blocked = false;
+bool g_has_focus = true;
+
+void release_game_keyboard() {
+    for (unsigned key = 0; key < 256; ++key) {
+        if (g_raw_keys.release(key)) inject_raw_key(static_cast<uint16_t>(key), false);
+        if (g_window_keys.release(key) && g_orig_wndproc) {
+            const LPARAM up = (static_cast<LPARAM>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC)) << 16)
+                              | static_cast<LPARAM>(0xC0000001u);
+            CallWindowProcW(g_orig_wndproc, g_hwnd, WM_KEYUP, key, up);
+        }
+    }
+}
+void release_game_mouse() {
+    for (unsigned button = 0; button < 5; ++button) {
+        if (!g_mouse_buttons.release(button) || !g_orig_wndproc) continue;
+        g_fake_raw_data = {};
+        g_fake_raw_data.header.dwType = RIM_TYPEMOUSE;
+        g_fake_raw_data.header.dwSize = sizeof(RAWINPUT);
+        g_fake_raw_data.data.mouse.usButtonFlags = static_cast<USHORT>(2u << (button * 2));
+        CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT,
+                        reinterpret_cast<LPARAM>(g_fake_raw_handle));
+    }
+    const UINT up_messages[] = {WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP, WM_XBUTTONUP};
+    for (unsigned button = 0; button < 5; ++button) {
+        if (g_window_mouse_buttons.release(button) && g_orig_wndproc) {
+            const WPARAM button_id = button >= 3 ? MAKEWPARAM(0, button == 3 ? XBUTTON1 : XBUTTON2) : 0;
+            CallWindowProcW(g_orig_wndproc, g_hwnd, up_messages[button], button_id, 0);
+        }
+    }
+    if (GetCapture() == g_hwnd) ReleaseCapture();
+}
+void refresh_input_capture() {
+    bool keyboard = !g_has_focus || g_coop_screen != CoopScreen::Closed;
+    bool mouse = keyboard;
+    if (g_initialized && (g_menu_open || core::is_in_main_menu())) {
+        keyboard |= ImGui::GetIO().WantCaptureKeyboard;
+        mouse |= ImGui::GetIO().WantCaptureMouse;
+    }
+    if (keyboard && !g_keyboard_blocked) release_game_keyboard();
+    if (mouse && !g_mouse_blocked) release_game_mouse();
+    if (g_keyboard_blocked && !keyboard && GetForegroundWindow() == g_hwnd) SetFocus(g_hwnd);
+    g_keyboard_blocked = keyboard;
+    g_mouse_blocked = mouse;
+}
+
 LRESULT CALLBACK hook_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_KEYDOWN && wParam == VK_F8) {
+    if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && !wParam)) {
+        g_has_focus = false;
+        release_game_keyboard(); release_game_mouse();
+        if (g_initialized) ImGui::GetIO().AddFocusEvent(false);
+    } else if (msg == WM_SETFOCUS || (msg == WM_ACTIVATEAPP && wParam)) {
+        g_has_focus = true;
+        if (g_initialized) ImGui::GetIO().AddFocusEvent(true);
+    }
+    refresh_input_capture();
+    if (msg == kRefreshInput) return 0;
+    if (msg == WM_INPUT && p_orig_get_raw_input) {
+        RAWINPUT raw{}; UINT size = sizeof(raw);
+        const UINT got = p_orig_get_raw_input(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT,
+                                              &raw, &size, sizeof(RAWINPUTHEADER));
+        bool forward = true;
+        if (got != static_cast<UINT>(-1) && got >= sizeof(RAWINPUTHEADER)) {
+            if (raw.header.dwType == RIM_TYPEKEYBOARD) {
+                forward = g_raw_keys.forward(raw.data.keyboard.VKey,
+                            (raw.data.keyboard.Flags & RI_KEY_BREAK) == 0, g_keyboard_blocked);
+            } else if (raw.header.dwType == RIM_TYPEMOUSE) {
+                forward = !g_mouse_blocked;
+                if (forward) for (unsigned b = 0; b < 5; ++b) {
+                    if (raw.data.mouse.usButtonFlags & (1u << (b * 2)))
+                        g_mouse_buttons.forward(b, true, false);
+                    if (raw.data.mouse.usButtonFlags & (2u << (b * 2)))
+                        g_mouse_buttons.forward(b, false, false);
+                }
+            }
+        }
+        if (!forward) return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_F8 && !(lParam & (1L << 30))) {
         g_menu_open = !g_menu_open;
+        refresh_input_capture();
         return 0;
     }
     if (msg == WM_KEYDOWN && (wParam == 'C' || wParam == VK_TAB) &&
         core::is_in_main_menu() && g_coop_screen == CoopScreen::Closed) {
         g_coop_screen = CoopScreen::Main;
+        refresh_input_capture();
         return 0;
     }
     if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && g_coop_screen != CoopScreen::Closed) {
@@ -71,7 +151,36 @@ LRESULT CALLBACK hook_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         } else {
             g_coop_screen = CoopScreen::Main;
         }
+        refresh_input_capture();
         return 0;
+    }
+    bool suppress_game_message = false;
+    if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) {
+        const bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        const bool system = msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP;
+        const bool delivered = g_window_keys.forward(static_cast<unsigned>(wParam), down,
+                                                     g_keyboard_blocked && !system);
+        suppress_game_message = !delivered;
+        // Captured events must still feed ImGui; releases belonging to the game bypass capture.
+        if (delivered && (!down || system)) return CallWindowProcW(g_orig_wndproc, hWnd, msg, wParam, lParam);
+    }
+    unsigned button = 5; bool button_down = false;
+    switch (msg) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: button = 0; button_down = true; break;
+    case WM_LBUTTONUP: button = 0; break;
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: button = 1; button_down = true; break;
+    case WM_RBUTTONUP: button = 1; break;
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: button = 2; button_down = true; break;
+    case WM_MBUTTONUP: button = 2; break;
+    case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+        button_down = true; [[fallthrough]];
+    case WM_XBUTTONUP: button = GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? 3 : 4; break;
+    }
+    if (button < 5) {
+        const bool delivered = g_window_mouse_buttons.forward(button, button_down, g_mouse_blocked);
+        if (!button_down && delivered) return CallWindowProcW(g_orig_wndproc, hWnd, msg, wParam, lParam);
+        suppress_game_message = !delivered;
+        // Captured button messages still feed ImGui below.
     }
     bool ui_active = g_initialized && (g_menu_open || g_coop_screen != CoopScreen::Closed || core::is_in_main_menu());
     if (ui_active) {
@@ -90,6 +199,7 @@ LRESULT CALLBACK hook_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
     }
+    if (suppress_game_message) return 0;
     return CallWindowProcW(g_orig_wndproc, hWnd, msg, wParam, lParam);
 }
 } // namespace
@@ -195,6 +305,17 @@ void render_overlay() {
     ImGui::NewFrame();
 
     auto& sess = core::get_net_session();
+    static SessionStartEdge client_start;
+    const bool client_started = sess.role() == net::Role::Client &&
+        sess.state() == net::ConnectionState::Connected && sess.session_started();
+    if (client_start.update(client_started)) {
+        g_coop_screen = CoopScreen::Closed;
+        g_menu_open = false;
+        ImGui::GetIO().ClearInputKeys();
+        HM2_LOG_INFO("INPUT", "Client session started: released Co-op menu input capture");
+    }
+    PostMessageW(g_hwnd, kRefreshInput, 0, 0);
+
     const auto& exe = core::get_exe_info();
     const auto& gsnap = core::get_latest_game_snapshot();
     const auto& interp = core::get_interpolator();
