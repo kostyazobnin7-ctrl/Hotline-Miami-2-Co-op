@@ -1,0 +1,40 @@
+# Тестирование (Testing)
+
+## 1. Автономный тест сетевого протокола (`hm2_net_test.exe`)
+- Команда: `python tools/build.py --test`
+- Проверяет:
+  - привязку UDP-сокетов хоста (`47800`) и клиента (`47801`);
+  - рукопожатие `HELLO` -> `WELCOME`;
+  - обмен 20 пакетами `PLAYER_STATE` и точность полученных координат;
+  - отклонение клиента с несовпадающим `EXE CRC32` (`RejectReason::ExeMismatch`).
+- Последний прогон: **PASS** (`Connected: OK`, `Pkts(H=25/25, C=25/25)`, `Reject check: OK`).
+
+## 2. Интеграционный тест 2 экземпляров `HotlineMiami2.exe`
+- Подготовка: `python tools/stand.py setup --count 2`
+- Запуск: `python tools/stand.py run --clients 1`
+- Остановка: `python tools/stand.py stop`
+- Проверяет:
+  - одновременный запуск двух копий `HotlineMiami2.exe` (`p1` и `p2`) без конфликта Steam/Mutex;
+  - загрузку `winmm.dll` и проверку `CRC32=0x78060780`;
+  - перехват `Direct3DCreate9Ex -> CreateDeviceEx -> PresentEx/ResetEx` и инициализацию Dear ImGui DX9;
+  - реальное UDP-соединение `p2 -> p1` (`Connected to host! Assigned player_id=1`);
+  - чтение смены `Room=0 -> 386 -> 265 -> 0 -> 118 -> 7 -> 2`;
+  - детекцию локального игрока (`obj=35, par=36`), интерполяцию и мировой рендер удалённого игрока в `Room=2` (`[P2] ClientP2` и `[P1] HostP1`).
+
+## 3. Визуальные доказательства (Screenshots)
+- `artifacts/screenshots/01-mod-loaded.png` — загрузка мода и оверлей `F8` в главном меню HM2.
+- `artifacts/screenshots/02-multiplayer-connected.png` — подключение двух живых экземпляров HM2 (`Host` и `Client`).
+- `artifacts/screenshots/03-player-detection.png` — детекция локального игрока в `Room=2` (`pos=(360.0, 480.0)`).
+- `artifacts/screenshots/04-remote-player-rendered.png` — отрисовка удалённого игрока `[P2] ClientP2` на стороне хоста в `Room=2`.
+- `artifacts/screenshots/05-movement-synchronization.png` — синхронизация движения: `p2` сместился в `(510.0, 480.0)` и видит `[P1] HostP1` на `(360.0, 480.0)` (`RTT: 15ms`).
+- `artifacts/screenshots/06-m8-roomflow-lobby-p1.png` и `07-m8-roomflow-lobby-p2.png` — интеграционный тест Milestone 8 (`RoomFlow` + обновлённый Lobby UI `490x340` с `[ACTIVE]`, `[READY]`, без обрезки строк).
+- `artifacts/screenshots/08-m9-animated-character-p1.png` и `09-m9-animated-character-p2.png` — анимированный топ-даун рендер удалённого игрока (шагающие ноги, плечи, маска) и `LevelRestart`.
+- `artifacts/screenshots/10-m10-four-players-in-game.png` — все 4 реальных игрока (`HostP1`, `ClientP2`, `ClientP3`, `ClientP4`) одновременно в игровой комнате `Room=2` (`Peers: 4`, разброс входа ~2 мс).
+- `artifacts/screenshots/11-m11-door-test.png` и `12-m11-door-synced-client.png` — живой тест физического открывания двери `(192, 452)` в `Room=2` (`Host door moved ang=38.2` -> `Client synced door ang=38.2`, задержка 28 мс), отображение `Co-op Save: room=2 [Resume Saved Room]`, а также сборка/установка `v0.1.0-rc1`.
+- `artifacts/screenshots/13-original-sprites-2p.png`, `14-original-sprites-4p.png`, `15-original-sprites-animation.png` — живой 4-player тест оригинальных спрайтов HM2 (`Jacket`, `PigButcher`, `Tiger`, `Bear`), загруженных напрямую из `hlm2_data_desktop.wad` (`AGAR` + `AGTEXTUREPACKER` `.meta`, WIC PNG -> DX9Ex текстуры).
+- `artifacts/screenshots/16-main-menu-coop-entry.png` – `19-character-selection.png` — нативная интеграция в главное меню HM2 (`CO-OP [C]`), подменю Co-op, 4-Player Lobby с 4 живыми процессами и экран выбора персонажа (`Jacket`, `PigButcher`, `Tiger`, `Bear`).
+
+## 4. Тесты Milestone 8 (Integration, 4-Player & Stability)
+- **Автономный тест (`hm2_net_test.exe`):** `Connected: OK`, `Lobby Ready: OK, Start: OK`, `World Sync (RoomFlow/Doors/StoryEvent): OK`, `4-Player & LobbyFull check: OK`, `Stability (Malformed/Disconnect/Reconnect): OK`, `Reject check: OK`.
+- **Живой 4-экземплярный тест (`p1`–`p4`):** все 4 процесса `HotlineMiami2.exe` подключились (`player_id=0..3`, ники `HostP1`, `ClientP2`, `ClientP3`, `ClientP4`), `Ready=1`, `crash: False`.
+- **Релизный пакет (`dist/hm2-coop-v0.1.0`):** проверена установка `winmm.dll`, запуск игры с инициализацией хуков, и чистое удаление; оригинальная папка Steam не изменена.

@@ -1,0 +1,422 @@
+#include "game/hm2_state.hpp"
+#include "diag/logger.hpp"
+
+#include <MinHook.h>
+#include <windows.h>
+#include <cmath>
+#include <cstdio>
+
+namespace hm2coop::game {
+
+namespace {
+uintptr_t g_exe_base = 0;
+
+// Verified RVAs for HotlineMiami2.exe (CRC32 0x78060780, ImageBase 0x400000)
+constexpr uintptr_t RVA_ROOM_MANAGER_PTR = 0x15BA374; // 0x19BA374 - 0x400000
+constexpr uintptr_t RVA_GLOBAL_ROOM_ID   = 0x15B98D4; // 0x19B98D4 - 0x400000
+constexpr uintptr_t RVA_WORLD_PTR        = 0x15B9870; // 0x19B9870 - 0x400000
+constexpr uintptr_t RVA_ROOM_MGR_STEP    = 0x0ECD610; // 0x12CD610 - 0x400000
+
+using RoomManagerStepFn = void(__fastcall*)(void* this_rm, void* edx);
+RoomManagerStepFn g_orig_room_step = nullptr;
+RoomPreStepCb g_pre_step_cb = nullptr;
+RoomPostStepCb g_post_step_cb = nullptr;
+
+// Verified object indices from Room 2 differential movement test:
+// Player: obj=35, par=36 (objPlayer family); Cursor: obj=38; Camera: obj=2300
+constexpr int32_t OBJ_PLAYER_PARENT = 36;
+constexpr int32_t OBJ_PLAYER_DEFAULT = 35;
+constexpr int32_t OBJ_CAMERA = 2300;
+
+constexpr int32_t ROOM_SPLASH = 386;
+constexpr int32_t ROOM_MENU   = 265;
+
+bool is_readable(const void* ptr, size_t bytes) {
+    if (!ptr) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+    uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return (start + bytes) <= region_end;
+}
+
+template <typename T>
+bool safe_read(uintptr_t addr, T& out) {
+    const void* p = reinterpret_cast<const void*>(addr);
+    if (!is_readable(p, sizeof(T))) return false;
+    out = *reinterpret_cast<const T*>(p);
+    return true;
+}
+
+double read_gml_real(uintptr_t state_ptr, size_t offset) {
+    int32_t typ = 0;
+    if (!safe_read(state_ptr + offset + 8, typ)) return 0.0;
+    if (typ == 3) {
+        uintptr_t p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+        if (safe_read(state_ptr + offset, p1) && safe_read(p1, p2) &&
+            safe_read(p2, p3) && safe_read(p3, p4)) {
+            double v = 0.0;
+            safe_read(p4, v);
+            return v;
+        }
+        return 0.0;
+    }
+    double v = 0.0;
+    safe_read(state_ptr + offset, v);
+    return v;
+}
+
+bool write_gml_real(uintptr_t state_ptr, size_t offset, double val) {
+    int32_t typ = 0;
+    if (!safe_read(state_ptr + offset + 8, typ)) return false;
+    if (typ == 3) {
+        uintptr_t p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+        if (safe_read(state_ptr + offset, p1) && safe_read(p1, p2) &&
+            safe_read(p2, p3) && safe_read(p3, p4) &&
+            is_readable(reinterpret_cast<void*>(p4), sizeof(double))) {
+            *reinterpret_cast<double*>(p4) = val;
+            return true;
+        }
+        return false;
+    }
+    if (is_readable(reinterpret_cast<void*>(state_ptr + offset), sizeof(double))) {
+        *reinterpret_cast<double*>(state_ptr + offset) = val;
+        return true;
+    }
+    return false;
+}
+} // namespace
+
+void init_game_offsets(uintptr_t exe_base) {
+    g_exe_base = exe_base;
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Game offsets bound to exe_base=0x%08X", static_cast<unsigned int>(g_exe_base));
+    HM2_LOG_INFO("GAME", buf);
+}
+
+GameSnapshot read_game_snapshot() {
+    GameSnapshot snap{};
+    if (!g_exe_base) return snap;
+
+    uintptr_t rm_ptr = 0;
+    if (!safe_read(g_exe_base + RVA_ROOM_MANAGER_PTR, rm_ptr) || !rm_ptr) {
+        return snap;
+    }
+
+    uint8_t vis = 0;
+    safe_read(rm_ptr + 0x04, vis);
+    snap.view0.visible = (vis != 0);
+    safe_read(rm_ptr + 0x14, snap.view0.x);
+    safe_read(rm_ptr + 0x18, snap.view0.y);
+    safe_read(rm_ptr + 0x34, snap.view0.w);
+    safe_read(rm_ptr + 0x38, snap.view0.h);
+
+    uintptr_t cur_room_ptr = 0;
+    if (safe_read(rm_ptr + 0x2E0, cur_room_ptr) && cur_room_ptr) {
+        safe_read(cur_room_ptr + 0x04, snap.room_id);
+    } else {
+        safe_read(g_exe_base + RVA_GLOBAL_ROOM_ID, snap.room_id);
+    }
+    safe_read(rm_ptr + 0x2EC, snap.pending_room_id);
+
+    // Walk World intrusive list (+0xFAC head -> +0xD8 next, +0xFA8 end)
+    uintptr_t world = 0;
+    bool has_cam_obj = false, has_cursor = false;
+    float cam_cx = 0.0f, cam_cy = 0.0f;
+    float cur_x = 0.0f, cur_y = 0.0f;
+
+    if (safe_read(g_exe_base + RVA_WORLD_PTR, world) && world) {
+        uintptr_t end_node = 0, cur = 0;
+        safe_read(world + 0xFA8, end_node);
+        safe_read(world + 0xFAC, cur);
+
+        uint32_t count = 0;
+        while (cur && cur != end_node && count < 4096) {
+            ++count;
+            uint8_t d4 = 1, d5 = 1;
+            safe_read(cur + 0xD4, d4);
+            safe_read(cur + 0xD5, d5);
+            if (d4 == 0 && d5 == 0) {
+                int32_t obj18 = -1, par1c = -100;
+                safe_read(cur + 0x18, obj18);
+                safe_read(cur + 0x1C, par1c);
+
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+
+                if (obj18 == OBJ_CAMERA) {
+                    has_cam_obj = true;
+                    cam_cx = static_cast<float>(dx);
+                    cam_cy = static_cast<float>(dy);
+                } else if (obj18 == 38) { // Cursor
+                    has_cursor = true;
+                    cur_x = static_cast<float>(dx);
+                    cur_y = static_cast<float>(dy);
+                }
+
+                if (snap.room_id > 0 && snap.room_id != ROOM_SPLASH && snap.room_id != ROOM_MENU &&
+                    !snap.local_player.found && (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT)) {
+                    uintptr_t st = 0;
+                    safe_read(cur + 0x10, st);
+                    snap.local_player.found = true;
+                    safe_read(cur + 0x14, snap.local_player.instance_id);
+                    snap.local_player.object_index = obj18;
+                    snap.local_player.parent_index = par1c;
+                    snap.local_player.x = static_cast<float>(dx);
+                    snap.local_player.y = static_cast<float>(dy);
+                    snap.local_player.sprite_index = st ? static_cast<int32_t>(read_gml_real(st, 0x1A8)) : -1;
+                    snap.local_player.image_index  = st ? static_cast<float>(read_gml_real(st, 0x1C8)) : 0.0f;
+                    snap.local_player.angle        = st ? static_cast<float>(read_gml_real(st, 0x28 + 9 * 16)) : 0.0f;
+                }
+            }
+            uintptr_t nxt = 0;
+            if (!safe_read(cur + 0xD8, nxt)) break;
+            cur = nxt;
+        }
+        snap.world_instance_count = count;
+    }
+
+    if (snap.local_player.found && has_cursor) {
+        float dx = cur_x - snap.local_player.x;
+        float dy = snap.local_player.y - cur_y;
+        if (dx * dx + dy * dy > 4.0f) {
+            snap.local_player.angle = std::atan2(dy, dx) * 180.0f / 3.14159265f;
+        }
+    }
+
+    // Derive standard 480x270 16:9 gameplay camera from objCamera if RoomManager view0 is unpopulated
+    if (snap.view0.w <= 0.0f && has_cam_obj) {
+        snap.view0.visible = true;
+        snap.view0.w = 480.0f;
+        snap.view0.h = 270.0f;
+        snap.view0.x = cam_cx - 240.0f;
+        snap.view0.y = cam_cy - 135.0f;
+    } else if (snap.view0.w <= 0.0f && snap.local_player.found) {
+        snap.view0.visible = true;
+        snap.view0.w = 480.0f;
+        snap.view0.h = 270.0f;
+        snap.view0.x = snap.local_player.x - 240.0f;
+        snap.view0.y = snap.local_player.y - 135.0f;
+    }
+
+    snap.valid = true;
+    return snap;
+}
+
+bool request_room_change(int32_t target_room_id) {
+    if (!g_exe_base || target_room_id < 0) return false;
+    auto* global_room = reinterpret_cast<int32_t*>(g_exe_base + RVA_GLOBAL_ROOM_ID);
+    if (!is_readable(global_room, sizeof(int32_t))) return false;
+    *global_room = target_room_id;
+    return true;
+}
+
+static int32_t read_rm_room_id(uintptr_t rm_addr) {
+    uintptr_t cur_room_ptr = 0;
+    int32_t rid = -1;
+    if (safe_read(rm_addr + 0x2E0, cur_room_ptr) && cur_room_ptr) {
+        safe_read(cur_room_ptr + 0x04, rid);
+    } else if (g_exe_base) {
+        safe_read(g_exe_base + RVA_GLOBAL_ROOM_ID, rid);
+    }
+    return rid;
+}
+
+static void __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
+    uintptr_t rm_addr = reinterpret_cast<uintptr_t>(this_rm);
+    uintptr_t prev_room_ptr = 0;
+    safe_read(rm_addr + 0x2E0, prev_room_ptr);
+    int32_t pre_room = read_rm_room_id(rm_addr);
+    int32_t pre_pending = -1;
+    safe_read(rm_addr + 0x2EC, pre_pending);
+    int32_t pre_global = -1;
+    if (g_exe_base) safe_read(g_exe_base + RVA_GLOBAL_ROOM_ID, pre_global);
+
+    if (g_pre_step_cb) {
+        int32_t override_room = -1;
+        bool force_restart = false;
+        g_pre_step_cb(pre_room, override_room, force_restart);
+        if (override_room >= 0 && (override_room != pre_room || force_restart)) {
+            if (g_exe_base) {
+                auto* global_room = reinterpret_cast<int32_t*>(g_exe_base + RVA_GLOBAL_ROOM_ID);
+                if (is_readable(global_room, sizeof(int32_t))) {
+                    *global_room = override_room;
+                }
+            }
+            auto* pending_ptr = reinterpret_cast<int32_t*>(rm_addr + 0x2EC);
+            if (is_readable(pending_ptr, sizeof(int32_t))) {
+                *pending_ptr = override_room;
+            }
+            pre_pending = override_room;
+        }
+    }
+
+    if (g_orig_room_step) {
+        g_orig_room_step(this_rm, edx);
+    }
+
+    uintptr_t new_room_ptr = 0;
+    safe_read(rm_addr + 0x2E0, new_room_ptr);
+    int32_t new_room = read_rm_room_id(rm_addr);
+    bool transitioned = (new_room != pre_room) || (new_room_ptr != prev_room_ptr) ||
+                        (pre_pending != -1) || (pre_global != pre_room && pre_global >= 0);
+    if (g_post_step_cb) {
+        g_post_step_cb(new_room, transitioned);
+    }
+}
+
+bool install_room_step_hook(RoomPreStepCb pre_cb, RoomPostStepCb post_cb) {
+    if (!g_exe_base) return false;
+    g_pre_step_cb = pre_cb;
+    g_post_step_cb = post_cb;
+    void* target = reinterpret_cast<void*>(g_exe_base + RVA_ROOM_MGR_STEP);
+    if (MH_CreateHook(target, reinterpret_cast<void*>(&hook_RoomManager_Step),
+                      reinterpret_cast<void**>(&g_orig_room_step)) != MH_OK) {
+        HM2_LOG_ERR("GAME", "MH_CreateHook(RoomManager_Step) failed");
+        return false;
+    }
+    if (MH_EnableHook(target) != MH_OK) {
+        HM2_LOG_ERR("GAME", "MH_EnableHook(RoomManager_Step) failed");
+        return false;
+    }
+    HM2_LOG_INFO("GAME", "RoomManager::Step hook installed!");
+    return true;
+}
+
+void dump_world_objects(int32_t room_id) {
+    if (!g_exe_base) return;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+
+    struct ObjStat { int32_t obj; int32_t par; int count; double sx; double sy; int32_t spr; double ang; };
+    std::vector<ObjStat> stats;
+    uint32_t total = 0;
+    while (cur && cur != end_node && total < 4096) {
+        ++total;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            double dx = 0.0, dy = 0.0;
+            safe_read(cur + 0x60, dx);
+            safe_read(cur + 0x68, dy);
+            uintptr_t st = 0;
+            safe_read(cur + 0x10, st);
+            int32_t spr = st ? static_cast<int32_t>(read_gml_real(st, 0x1A8)) : -1;
+            double ang = st ? read_gml_real(st, 0x28 + 9 * 16) : 0.0;
+
+            bool found = false;
+            for (auto& s : stats) {
+                if (s.obj == obj18 && s.par == par1c) {
+                    ++s.count;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                stats.push_back({obj18, par1c, 1, dx, dy, spr, ang});
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    char hdr[128];
+    std::snprintf(hdr, sizeof(hdr), "World dump room=%d total=%u unique=%zu", room_id, total, stats.size());
+    HM2_LOG_INFO("DUMP", hdr);
+    for (const auto& s : stats) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "  obj=%d par=%d cnt=%d sample=(%.1f,%.1f) spr=%d ang=%.1f",
+                      s.obj, s.par, s.count, s.sx, s.sy, s.spr, s.ang);
+        HM2_LOG_INFO("DUMP", line);
+    }
+}
+
+std::vector<DoorState> read_world_doors() {
+    std::vector<DoorState> doors;
+    if (!g_exe_base) return doors;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return doors;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if (obj18 == 25 || par1c == 25) {
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+                uintptr_t st = 0;
+                safe_read(cur + 0x10, st);
+                double img_ang = st ? read_gml_real(st, 0x28 + 13 * 16) : 0.0;
+                doors.push_back({obj18, static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(img_ang)});
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return doors;
+}
+
+int apply_world_doors(const std::vector<DoorState>& remote_doors) {
+    if (!g_exe_base || remote_doors.empty()) return 0;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return 0;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+
+    int updated = 0;
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if (obj18 == 25 || par1c == 25) {
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+                for (const auto& rd : remote_doors) {
+                    if (std::fabs(dx - rd.x) < 8.0 && std::fabs(dy - rd.y) < 8.0) {
+                        uintptr_t st = 0;
+                        safe_read(cur + 0x10, st);
+                        if (st && write_gml_real(st, 0x28 + 13 * 16, static_cast<double>(rd.angle))) {
+                            ++updated;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return updated;
+}
+
+} // namespace hm2coop::game

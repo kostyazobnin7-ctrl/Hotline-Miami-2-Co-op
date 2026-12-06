@@ -1,0 +1,72 @@
+cmake_minimum_required(VERSION 3.20)
+project(HotlineMiami2Coop LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    # Static CRT (/MT) so the mod DLL has zero VCRedist dependencies
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_options(/W3 /utf-8 /MP)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
+# MinHook (x86)
+add_library(minhook STATIC
+    third_party/minhook/src/buffer.c
+    third_party/minhook/src/hook.c
+    third_party/minhook/src/trampoline.c
+    third_party/minhook/src/hde/hde32.c
+)
+target_include_directories(minhook PUBLIC third_party/minhook/include)
+
+# Dear ImGui (Win32 + DirectX 9)
+add_library(imgui STATIC
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/backends/imgui_impl_win32.cpp
+    third_party/imgui/backends/imgui_impl_dx9.cpp
+)
+target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/backends)
+target_link_libraries(imgui PUBLIC d3d9)
+
+# Diagnostics library
+add_library(hm2_diag STATIC
+    src/diag/logger.cpp
+    src/diag/crash_handler.cpp
+)
+target_include_directories(hm2_diag PUBLIC include)
+
+# Networking library (Winsock2 UDP)
+add_library(hm2_net STATIC
+    src/net/udp_socket.cpp
+    src/net/net_session.cpp
+)
+target_include_directories(hm2_net PUBLIC include)
+target_link_libraries(hm2_net PUBLIC hm2_diag ws2_32)
+
+# Proxy DLL (winmm.dll) - Milestone 2+
+add_library(hm2_coop_winmm SHARED
+    src/loader/winmm_proxy.cpp
+    src/loader/winmm_proxy.def
+    src/loader/compat.cpp
+    src/core/mod_main.cpp
+    src/game/hm2_state.cpp
+    src/game/wad_sprites.cpp
+    src/persist/save_sync.cpp
+    src/synchronization/interpolator.cpp
+    src/ui/overlay.cpp
+)
+set_target_properties(hm2_coop_winmm PROPERTIES OUTPUT_NAME "winmm")
+target_include_directories(hm2_coop_winmm PRIVATE include)
+target_link_libraries(hm2_coop_winmm PRIVATE hm2_net hm2_diag minhook imgui d3d9 shell32)
+
+# Milestone 1 networking test application
+add_executable(hm2_net_test
+    tests/net_test_app.cpp
+)
+target_include_directories(hm2_net_test PRIVATE include)
+target_link_libraries(hm2_net_test PRIVATE hm2_net hm2_diag)

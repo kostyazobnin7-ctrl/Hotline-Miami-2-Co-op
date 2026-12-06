@@ -1,0 +1,187 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace hm2coop::net {
+
+inline constexpr uint32_t PACKET_MAGIC = 0x43324D48; // "HM2C"
+inline constexpr size_t MAX_PACKET_SIZE = 1200;
+inline constexpr size_t MAX_NICK_LEN = 24;
+inline constexpr uint32_t PING_INTERVAL_MS = 500;
+inline constexpr uint32_t PEER_TIMEOUT_MS = 5000;
+inline constexpr uint32_t HELLO_RESEND_MS = 500;
+inline constexpr uint32_t CONNECT_TIMEOUT_MS = 10000;
+
+enum class MsgType : uint8_t {
+    Hello       = 1,
+    Welcome     = 2,
+    Reject      = 3,
+    LobbyState  = 4,
+    Ready       = 5,
+    Start       = 6,
+    Ping        = 7,
+    Pong        = 8,
+    Leave       = 9,
+    PlayerState = 10,
+    RoomFlow    = 11,
+    Doors       = 12,
+    StoryEvent  = 13,
+    SaveSync    = 14,
+    SaveAck     = 15
+};
+
+enum class RejectReason : uint8_t {
+    None            = 0,
+    VersionMismatch = 1,
+    ExeMismatch     = 2,
+    LobbyFull       = 3,
+    AlreadyStarted  = 4
+};
+
+#pragma pack(push, 1)
+struct PacketHeader {
+    uint32_t magic;
+    uint16_t proto_ver;
+    uint8_t  type;
+    uint8_t  flags;
+    uint32_t seq;
+    uint32_t ack;
+};
+
+struct HelloPayload {
+    char     mod_version[16];
+    char     nick[MAX_NICK_LEN];
+    uint32_t exe_crc32;
+};
+
+struct WelcomePayload {
+    uint8_t  player_id;
+    uint8_t  max_players;
+    uint16_t reserved;
+    char     host_nick[MAX_NICK_LEN];
+};
+
+struct RejectPayload {
+    uint8_t reason; // RejectReason
+    char    host_mod_version[16];
+};
+
+struct PingPongPayload {
+    uint32_t timestamp_ms;
+};
+
+struct PlayerStatePayload {
+    uint8_t  player_id;
+    uint8_t  flags;      // bit0: alive, bit1: paused, bit2: in_dialog
+    uint16_t sprite_id;
+    uint32_t tick;
+    uint32_t room_id;
+    float    x;
+    float    y;
+    float    angle;
+    float    frame;
+};
+
+struct LobbyPeerEntry {
+    uint8_t  player_id;
+    uint8_t  occupied;
+    uint8_t  ready;
+    uint8_t  reserved;
+    uint16_t rtt_ms;
+    char     nick[MAX_NICK_LEN];
+};
+
+struct LobbyStatePayload {
+    uint8_t        started;
+    uint8_t        max_players;
+    uint16_t       reserved;
+    LobbyPeerEntry entries[4];
+};
+
+struct ReadyPayload {
+    uint8_t ready;
+};
+
+struct StartPayload {
+    uint8_t  started;
+    uint8_t  reserved[3];
+    uint32_t room_id;
+};
+
+struct RoomFlowPayload {
+    int32_t  room_id;
+    uint32_t flow_seq;
+    uint8_t  paused;
+    uint8_t  flags; // bit0: restart
+    uint16_t reserved;
+};
+
+inline constexpr size_t MAX_SYNC_DOORS = 32;
+
+struct DoorNetEntry {
+    float   x;
+    float   y;
+    float   angle;
+    int32_t object_index;
+};
+
+struct DoorsPayload {
+    int32_t      room_id;
+    uint32_t     count;
+    DoorNetEntry doors[MAX_SYNC_DOORS];
+};
+
+enum class StoryEventType : uint8_t {
+    PauseState    = 1,
+    LevelRestart  = 2,
+    DialogAdvance = 3,
+    LevelComplete = 4
+};
+
+struct StoryEventPayload {
+    uint8_t  event_type;
+    uint8_t  reserved[3];
+    uint32_t seq;
+    int32_t  room_id;
+    int32_t  arg0;
+    int32_t  arg1;
+};
+
+struct SaveSyncPayload {
+    uint32_t total_size;
+    uint32_t crc32;
+    uint16_t chunk_idx;
+    uint16_t total_chunks;
+    uint16_t chunk_len;
+    uint16_t reserved;
+    uint8_t  data[512];
+};
+
+struct SaveAckPayload {
+    uint32_t crc32;
+    uint16_t chunk_idx;
+    uint8_t  ok;
+    uint8_t  reserved;
+};
+#pragma pack(pop)
+
+inline std::vector<uint8_t> build_packet(MsgType type, uint16_t proto_ver, uint32_t seq, uint32_t ack,
+                                         const void* payload = nullptr, size_t payload_size = 0) {
+    std::vector<uint8_t> buf(sizeof(PacketHeader) + payload_size);
+    PacketHeader hdr{};
+    hdr.magic = PACKET_MAGIC;
+    hdr.proto_ver = proto_ver;
+    hdr.type = static_cast<uint8_t>(type);
+    hdr.flags = 0;
+    hdr.seq = seq;
+    hdr.ack = ack;
+    std::memcpy(buf.data(), &hdr, sizeof(PacketHeader));
+    if (payload && payload_size > 0) {
+        std::memcpy(buf.data() + sizeof(PacketHeader), payload, payload_size);
+    }
+    return buf;
+}
+
+} // namespace hm2coop::net

@@ -1,0 +1,703 @@
+#include "ui/overlay.hpp"
+#include "core/mod_main.hpp"
+#include "core/version.hpp"
+#include "diag/logger.hpp"
+#include "game/hm2_state.hpp"
+#include "game/wad_sprites.hpp"
+#include "persist/save_sync.hpp"
+
+#include "imgui.h"
+#include "imgui_impl_win32.h"
+#include "imgui_impl_dx9.h"
+#include "MinHook.h"
+
+#include <d3d9.h>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+namespace hm2coop::ui {
+
+namespace {
+HWND g_hwnd = nullptr;
+WNDPROC g_orig_wndproc = nullptr;
+bool g_initialized = false;
+bool g_menu_open = false; // F8 toggles developer diagnostic overlay
+CoopScreen g_coop_screen = CoopScreen::Closed;
+int  g_selected_skin = -1; // -1 = auto by player_id % 4
+int  g_selected_level_idx = 0; // 0: Campaign (Continue), 1: Tutorial (rm 2), 2: Saved Room
+
+using fn_GetRawInputData = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+fn_GetRawInputData p_orig_get_raw_input = nullptr;
+HRAWINPUT g_fake_raw_handle = reinterpret_cast<HRAWINPUT>(0x13370001);
+RAWINPUT  g_fake_raw_data{};
+
+UINT WINAPI hook_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader) {
+    if (hRawInput == g_fake_raw_handle && uiCommand == RID_INPUT && pcbSize) {
+        if (!pData) {
+            *pcbSize = sizeof(RAWINPUT);
+            return 0;
+        }
+        if (*pcbSize >= sizeof(RAWINPUT)) {
+            std::memcpy(pData, &g_fake_raw_data, sizeof(RAWINPUT));
+            return sizeof(RAWINPUT);
+        }
+    }
+    if (g_coop_screen != CoopScreen::Closed && hRawInput != g_fake_raw_handle) {
+        return static_cast<UINT>(-1); // Block game raw input while Co-op menu is open
+    }
+    return p_orig_get_raw_input ? p_orig_get_raw_input(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader) : static_cast<UINT>(-1);
+}
+
+char g_nick_buf[24] = "Player";
+char g_ip_buf[64] = "127.0.0.1";
+int  g_port = DEFAULT_PORT;
+
+LRESULT CALLBACK hook_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_KEYDOWN && wParam == VK_F8) {
+        g_menu_open = !g_menu_open;
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && (wParam == 'C' || wParam == VK_TAB) &&
+        core::is_in_main_menu() && g_coop_screen == CoopScreen::Closed) {
+        g_coop_screen = CoopScreen::Main;
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && g_coop_screen != CoopScreen::Closed) {
+        if (g_coop_screen == CoopScreen::Main) {
+            g_coop_screen = CoopScreen::Closed;
+        } else {
+            g_coop_screen = CoopScreen::Main;
+        }
+        return 0;
+    }
+    bool ui_active = g_initialized && (g_menu_open || g_coop_screen != CoopScreen::Closed || core::is_in_main_menu());
+    if (ui_active) {
+        if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) {
+            return 1;
+        }
+        const ImGuiIO& io = ImGui::GetIO();
+        if (g_coop_screen != CoopScreen::Closed &&
+            ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST))) {
+            return 0;
+        }
+        if (io.WantCaptureMouse && (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)) {
+            return 0;
+        }
+        if (io.WantCaptureKeyboard && (msg >= WM_KEYFIRST && msg <= WM_KEYLAST)) {
+            return 0;
+        }
+    }
+    return CallWindowProcW(g_orig_wndproc, hWnd, msg, wParam, lParam);
+}
+} // namespace
+
+bool init_overlay(HWND hwnd, IDirect3DDevice9* device) {
+    if (g_initialized || !hwnd || !device) return g_initialized;
+    g_hwnd = hwnd;
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+
+    if (!ImGui_ImplWin32_Init(hwnd)) {
+        HM2_LOG_ERR("UI", "ImGui_ImplWin32_Init failed");
+        return false;
+    }
+    if (!ImGui_ImplDX9_Init(device)) {
+        HM2_LOG_ERR("UI", "ImGui_ImplDX9_Init failed");
+        ImGui_ImplWin32_Shutdown();
+        return false;
+    }
+
+    g_orig_wndproc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(hook_wndproc)));
+    if (void* raw_fn = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("user32.dll"), "GetRawInputData"))) {
+        if (MH_CreateHook(raw_fn, reinterpret_cast<void*>(&hook_GetRawInputData),
+                          reinterpret_cast<void**>(&p_orig_get_raw_input)) == MH_OK) {
+            MH_EnableHook(raw_fn);
+        }
+    }
+    g_initialized = true;
+    game::init_wad_sprites(device);
+    HM2_LOG_INFO("UI", "ImGui DX9 overlay initialized (F8 to toggle)");
+    return true;
+}
+
+void shutdown_overlay() {
+    if (!g_initialized) return;
+    game::shutdown_wad_sprites();
+    if (g_hwnd && g_orig_wndproc) {
+        SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_orig_wndproc));
+        g_orig_wndproc = nullptr;
+    }
+    ImGui_ImplDX9_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    g_initialized = false;
+}
+
+void on_device_lost() {
+    if (g_initialized) {
+        game::shutdown_wad_sprites();
+        ImGui_ImplDX9_InvalidateDeviceObjects();
+    }
+}
+
+void on_device_reset() {
+    if (g_initialized) {
+        ImGui_ImplDX9_CreateDeviceObjects();
+    }
+}
+
+bool is_menu_open() {
+    return g_menu_open;
+}
+
+void set_menu_open(bool open) {
+    g_menu_open = open;
+}
+
+uint8_t get_selected_skin() {
+    if (g_selected_skin >= 0 && g_selected_skin < 4) return static_cast<uint8_t>(g_selected_skin);
+    return static_cast<uint8_t>(core::get_net_session().local_player_id() % 4);
+}
+
+CoopScreen get_coop_screen() {
+    return g_coop_screen;
+}
+
+void set_coop_screen(CoopScreen scr) {
+    g_coop_screen = scr;
+}
+
+void inject_raw_key(uint16_t vk, bool down) {
+    if (!g_hwnd || !g_orig_wndproc) return;
+    std::memset(&g_fake_raw_data, 0, sizeof(g_fake_raw_data));
+    g_fake_raw_data.header.dwType = RIM_TYPEKEYBOARD;
+    g_fake_raw_data.header.dwSize = sizeof(RAWINPUT);
+    g_fake_raw_data.data.keyboard.MakeCode = static_cast<USHORT>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    g_fake_raw_data.data.keyboard.Flags = down ? RI_KEY_MAKE : RI_KEY_BREAK;
+    g_fake_raw_data.data.keyboard.VKey = vk;
+    g_fake_raw_data.data.keyboard.Message = down ? WM_KEYDOWN : WM_KEYUP;
+    CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
+}
+
+void render_overlay() {
+    if (!g_initialized) return;
+
+    ImGui_ImplDX9_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+
+    auto& sess = core::get_net_session();
+    const auto& exe = core::get_exe_info();
+    const auto& gsnap = core::get_latest_game_snapshot();
+    const auto& interp = core::get_interpolator();
+    uint32_t now_ms = core::get_current_time_ms();
+
+    // World-space remote player rendering onto BackgroundDrawList
+    if (sess.state() == net::ConnectionState::Connected && gsnap.valid &&
+        gsnap.view0.visible && gsnap.view0.w > 0.0f && gsnap.view0.h > 0.0f) {
+        ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        ImVec2 disp = ImGui::GetIO().DisplaySize;
+        float sx_scale = disp.x / gsnap.view0.w;
+        float sy_scale = disp.y / gsnap.view0.h;
+
+        struct WalkAnimState { float prev_x = 0.0f; float prev_y = 0.0f; float phase = 0.0f; bool init = false; };
+        static WalkAnimState walk_states[MAX_PLAYERS];
+
+        auto draw_rotated_frame = [&](IDirect3DTexture9* tex, const game::SpriteFrame& fr,
+                                      float cx, float cy, float scale_x, float scale_y, float angle_deg) {
+            if (!tex || fr.w == 0 || fr.h == 0) return;
+            float hw = fr.w * 0.5f * scale_x;
+            float hh = fr.h * 0.5f * scale_y;
+            float rad = -angle_deg * 3.14159265f / 180.0f;
+            float c = std::cos(rad), s = std::sin(rad);
+            auto rot = [&](float lx, float ly) -> ImVec2 {
+                return ImVec2(cx + lx * c - ly * s, cy + lx * s + ly * c);
+            };
+            bg->AddImageQuad(
+                reinterpret_cast<ImTextureID>(tex),
+                rot(-hw, -hh), rot(+hw, -hh), rot(+hw, +hh), rot(-hw, +hh),
+                ImVec2(fr.u0, fr.v0), ImVec2(fr.u1, fr.v0), ImVec2(fr.u1, fr.v1), ImVec2(fr.u0, fr.v1),
+                IM_COL32(255, 255, 255, 255));
+        };
+
+        for (const auto& p : sess.peers()) {
+            if (!p.occupied || p.player_id == sess.local_player_id()) continue;
+            auto ip = interp.sample(p.player_id, now_ms);
+            if (!ip.active || static_cast<int32_t>(ip.room_id) != gsnap.room_id) continue;
+
+            auto& ws = walk_states[p.player_id % MAX_PLAYERS];
+            float dx = ws.init ? (ip.x - ws.prev_x) : 0.0f;
+            float dy = ws.init ? (ip.y - ws.prev_y) : 0.0f;
+            float dist = std::sqrt(dx * dx + dy * dy);
+            ws.prev_x = ip.x;
+            ws.prev_y = ip.y;
+            ws.init = true;
+            if (dist > 0.05f && dist < 50.0f) {
+                ws.phase += dist * 0.35f;
+            }
+
+            float sx = (ip.x - gsnap.view0.x) * sx_scale;
+            float sy = (ip.y - gsnap.view0.y) * sy_scale;
+            float unit = sx_scale;
+
+            uint8_t skin_id = (p.last_state.sprite_id < 4) ? static_cast<uint8_t>(p.last_state.sprite_id)
+                                                           : static_cast<uint8_t>(p.player_id % 4);
+            const auto* skin = game::get_character_skin(skin_id);
+            if (skin && skin->loaded) {
+                bool moving = (dist > 0.05f) || ((p.last_state.flags & 8) != 0);
+                size_t leg_idx = moving ? (static_cast<size_t>(ws.phase) % skin->legs_frames.size()) : 0;
+                size_t walk_idx = moving ? (static_cast<size_t>(ws.phase * 0.5f) % skin->walk_frames.size()) : 0;
+                float move_ang = (dist > 0.1f) ? (std::atan2(-dy, dx) * 180.0f / 3.14159265f) : ip.angle;
+
+                draw_rotated_frame(skin->legs_tex, skin->legs_frames[leg_idx], sx, sy, sx_scale, sy_scale, move_ang);
+                draw_rotated_frame(skin->torso_tex, skin->walk_frames[walk_idx], sx, sy, sx_scale, sy_scale, ip.angle);
+            }
+
+            static const ImU32 kTagColors[4] = {
+                IM_COL32(120, 235, 255, 255), // P1
+                IM_COL32(255, 130, 210, 255), // P2
+                IM_COL32(140, 255, 160, 255), // P3
+                IM_COL32(255, 225, 110, 255)  // P4
+            };
+            char lbl[48];
+            std::snprintf(lbl, sizeof(lbl), "[P%u] %s", p.player_id + 1, p.nick.c_str());
+            bg->AddText(ImVec2(sx - 26.0f, sy - 14.0f * unit), kTagColors[p.player_id % 4], lbl);
+        }
+    }
+
+    // Native Main Menu CO-OP entry & Co-op Submenus (Main, Join, 4P Lobby, Character Select, Settings)
+    {
+        ImVec2 disp = ImGui::GetIO().DisplaySize;
+        float t_sec = static_cast<float>(now_ms) * 0.001f;
+        float pulse = 0.5f + 0.5f * std::sin(t_sec * 4.5f);
+
+        auto draw_sprite_to = [&](ImDrawList* dl, IDirect3DTexture9* tex, const game::SpriteFrame& fr,
+                                  float cx, float cy, float scale, float angle_deg) {
+            if (!dl || !tex || fr.w == 0 || fr.h == 0) return;
+            float hw = fr.w * 0.5f * scale;
+            float hh = fr.h * 0.5f * scale;
+            float rad = -angle_deg * 3.14159265f / 180.0f;
+            float c = std::cos(rad), s = std::sin(rad);
+            auto rot = [&](float lx, float ly) -> ImVec2 {
+                return ImVec2(cx + lx * c - ly * s, cy + lx * s + ly * c);
+            };
+            dl->AddImageQuad(
+                reinterpret_cast<ImTextureID>(tex),
+                rot(-hw, -hh), rot(+hw, -hh), rot(+hw, +hh), rot(-hw, +hh),
+                ImVec2(fr.u0, fr.v0), ImVec2(fr.u1, fr.v0), ImVec2(fr.u1, fr.v1), ImVec2(fr.u0, fr.v1),
+                IM_COL32(255, 255, 255, 255));
+        };
+
+        // 1. Entry button directly inside the original HM2 main menu (centered below QUIT GAME)
+        if (core::is_in_main_menu() && g_coop_screen == CoopScreen::Closed) {
+            ImVec2 entry_pos((disp.x - 280.0f) * 0.5f, disp.y * 0.905f);
+            ImGui::SetNextWindowPos(entry_pos, ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            if (ImGui::Begin("##hm2_native_coop_entry", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+                ImU32 neon_pink = IM_COL32(255, 45, 145, 255);
+                ImU32 neon_cyan = IM_COL32(0, 230, 255, 255);
+                ImVec4 col_btn(0.10f, 0.03f, 0.18f, 0.85f);
+                ImVec4 col_hov(0.95f, 0.15f, 0.55f, 0.92f);
+                ImGui::PushStyleColor(ImGuiCol_Button, col_btn);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col_hov);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.0f, 0.85f, 0.95f, 0.95f));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.90f, 1.0f, 0.7f + 0.3f * pulse));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.5f);
+                ImGui::SetWindowFontScale(1.85f);
+                if (ImGui::Button("  CO-OP  [C]  ", ImVec2(280.0f, 54.0f))) {
+                    g_coop_screen = CoopScreen::Main;
+                }
+                ImGui::SetWindowFontScale(1.0f);
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(4);
+
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                ImVec2 pmin = ImGui::GetItemRectMin();
+                ImVec2 pmax = ImGui::GetItemRectMax();
+                dl->AddRect(ImVec2(pmin.x - 3, pmin.y - 3), ImVec2(pmax.x + 3, pmax.y + 3),
+                            pulse > 0.5f ? neon_pink : neon_cyan, 0.0f, 0, 2.0f);
+            }
+            ImGui::End();
+            ImGui::PopStyleVar();
+        }
+
+        // 2. Fullscreen Hotline Miami 2 styled Co-op Submenus
+        if (g_coop_screen != CoopScreen::Closed) {
+            ImVec2 win_sz(disp.x * 0.72f, disp.y * 0.76f);
+            ImGui::SetNextWindowPos(ImVec2((disp.x - win_sz.x) * 0.5f, (disp.y - win_sz.y) * 0.5f), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(win_sz, ImGuiCond_Always);
+
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.055f, 0.024f, 0.125f, 0.93f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 0.18f, 0.57f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.06f, 0.28f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.95f, 0.16f, 0.55f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.0f, 0.85f, 0.95f, 0.95f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 3.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
+
+            if (ImGui::Begin("##hm2_coop_native_screen", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+                ImGui::SetWindowFontScale(2.0f);
+                ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f), "HOTLINE MIAMI 2 // CO-OP");
+                ImGui::SetWindowFontScale(1.1f);
+                ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.65f, 1.0f), "v%s  |  ORIGINAL WAD ASSETS  |  UP TO 4 PLAYERS", MOD_VERSION);
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                if (g_coop_screen == CoopScreen::Main) {
+                    ImGui::SetWindowFontScale(1.45f);
+                    float bw = 340.0f, bh = 52.0f;
+                    float cx = (win_sz.x - bw) * 0.5f;
+                    ImGui::SetCursorPosY(win_sz.y * 0.24f);
+
+                    ImGui::SetCursorPosX(cx);
+                    if (ImGui::Button("HOST GAME", ImVec2(bw, bh))) {
+                        sess.start_host(static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                        g_coop_screen = CoopScreen::Lobby;
+                    }
+                    ImGui::Spacing();
+                    ImGui::SetCursorPosX(cx);
+                    if (ImGui::Button("JOIN GAME", ImVec2(bw, bh))) {
+                        g_coop_screen = CoopScreen::Join;
+                    }
+                    ImGui::Spacing();
+                    ImGui::SetCursorPosX(cx);
+                    if (ImGui::Button("CHARACTER SELECT", ImVec2(bw, bh))) {
+                        g_coop_screen = CoopScreen::CharSelect;
+                    }
+                    ImGui::Spacing();
+                    ImGui::SetCursorPosX(cx);
+                    if (ImGui::Button("SETTINGS", ImVec2(bw, bh))) {
+                        g_coop_screen = CoopScreen::Settings;
+                    }
+                    ImGui::Spacing();
+                    ImGui::SetCursorPosX(cx);
+                    if (ImGui::Button("BACK", ImVec2(bw, bh))) {
+                        g_coop_screen = CoopScreen::Closed;
+                    }
+                    ImGui::SetWindowFontScale(1.0f);
+                } else if (g_coop_screen == CoopScreen::Join) {
+                    ImGui::SetWindowFontScale(1.3f);
+                    ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f), "JOIN CO-OP SESSION");
+                    ImGui::Spacing();
+                    ImGui::PushItemWidth(320.0f);
+                    ImGui::InputText("Nickname", g_nick_buf, sizeof(g_nick_buf));
+                    ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
+                    ImGui::InputInt("Port", &g_port);
+                    if (g_port < 1024) g_port = 1024;
+                    if (g_port > 65535) g_port = 65535;
+                    ImGui::PopItemWidth();
+                    ImGui::Spacing();
+
+                    if (sess.role() == net::Role::None) {
+                        if (ImGui::Button("CONNECT TO HOST", ImVec2(240, 44))) {
+                            sess.start_client(g_ip_buf, static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                        }
+                    } else if (sess.state() == net::ConnectionState::Connecting) {
+                        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Connecting to %s:%d ...", g_ip_buf, g_port);
+                        if (ImGui::Button("CANCEL", ImVec2(180, 40))) {
+                            sess.stop();
+                        }
+                    } else if (sess.state() == net::ConnectionState::Connected) {
+                        g_coop_screen = CoopScreen::Lobby;
+                    } else if (sess.state() == net::ConnectionState::Rejected) {
+                        ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.25f, 1.0f),
+                                           "Rejected (reason=%u). Check mod version / EXE CRC32.",
+                                           static_cast<unsigned>(sess.reject_reason()));
+                        if (ImGui::Button("RETRY", ImVec2(160, 40))) {
+                            sess.stop();
+                        }
+                    }
+                    ImGui::Spacing();
+                    if (ImGui::Button("BACK", ImVec2(180, 40))) {
+                        if (sess.state() != net::ConnectionState::Connected) sess.stop();
+                        g_coop_screen = CoopScreen::Main;
+                    }
+                    ImGui::SetWindowFontScale(1.0f);
+                } else if (g_coop_screen == CoopScreen::Lobby) {
+                    ImGui::SetWindowFontScale(1.25f);
+                    ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f),
+                                       "FOUR-PLAYER LOBBY  |  PORT: %u  |  PLAYERS: %d / 4",
+                                       sess.local_port(), sess.connected_peer_count());
+                    ImGui::Spacing();
+
+                    float card_w = (win_sz.x - 70.0f) * 0.25f;
+                    float card_h = win_sz.y * 0.48f;
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    for (uint8_t i = 0; i < 4; ++i) {
+                        if (i > 0) ImGui::SameLine();
+                        const auto& p = sess.peers()[i];
+                        ImGui::BeginChild(static_cast<ImGuiID>(100 + i), ImVec2(card_w, card_h), true);
+                        if (p.occupied) {
+                            ImGui::TextColored(i == 0 ? ImVec4(1.0f, 0.85f, 0.2f, 1.0f) : ImVec4(0.0f, 0.92f, 1.0f, 1.0f),
+                                               "SLOT P%u %s", i + 1, i == 0 ? "[HOST]" : "");
+                            ImGui::Text("%s", p.nick.c_str());
+
+                            uint8_t sk_id = (p.player_id == sess.local_player_id())
+                                                ? get_selected_skin()
+                                                : ((p.has_state && p.last_state.sprite_id < 4)
+                                                       ? static_cast<uint8_t>(p.last_state.sprite_id)
+                                                       : static_cast<uint8_t>(i % 4));
+                            const auto* sk = game::get_character_skin(sk_id);
+                            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "Mask: %s", sk ? sk->name.c_str() : "Default");
+
+                            ImVec2 cpos = ImGui::GetCursorScreenPos();
+                            float cx = cpos.x + card_w * 0.45f;
+                            float cy = cpos.y + card_h * 0.34f;
+                            if (sk && sk->loaded) {
+                                size_t li = static_cast<size_t>(t_sec * 10.0f) % sk->legs_frames.size();
+                                size_t wi = static_cast<size_t>(t_sec * 8.0f) % sk->walk_frames.size();
+                                draw_sprite_to(dl, sk->legs_tex, sk->legs_frames[li], cx, cy, 3.2f, 0.0f);
+                                draw_sprite_to(dl, sk->torso_tex, sk->walk_frames[wi], cx, cy, 3.2f, std::sin(t_sec * 1.5f) * 20.0f);
+                            }
+                            ImGui::SetCursorPosY(card_h - 62.0f);
+                            ImGui::Text("RTT: %u ms", p.rtt_ms);
+                            ImGui::TextColored(p.ready ? ImVec4(0.3f, 1.0f, 0.4f, 1.0f) : ImVec4(0.8f, 0.6f, 0.2f, 1.0f),
+                                               "%s", p.ready ? "READY" : "NOT READY");
+                        } else {
+                            ImGui::TextDisabled("SLOT P%u", i + 1);
+                            ImGui::TextDisabled("< WAITING FOR PLAYER >");
+                        }
+                        ImGui::EndChild();
+                    }
+
+                    ImGui::Spacing();
+                    if (sess.role() == net::Role::Host) {
+                        const char* levels[] = {"Campaign (Continue)", "Tutorial / Midnight Animal (rm 2)", "Saved Co-op Room"};
+                        ImGui::PushItemWidth(300.0f);
+                        ImGui::Combo("Level", &g_selected_level_idx, levels, 3);
+                        ImGui::PopItemWidth();
+                        ImGui::SameLine();
+                        if (ImGui::Button("START SESSION", ImVec2(200, 40))) {
+                            sess.start_session(static_cast<uint32_t>(gsnap.valid ? gsnap.room_id : 0));
+                            g_coop_screen = CoopScreen::Closed;
+                            if (core::is_in_main_menu()) {
+                                core::trigger_campaign_continue();
+                            }
+                        }
+                        ImGui::SameLine();
+                    } else {
+                        bool lr = (sess.local_player_id() < MAX_PLAYERS) && sess.peers()[sess.local_player_id()].ready;
+                        if (ImGui::Button(lr ? "SET NOT READY" : "SET READY", ImVec2(180, 40))) {
+                            sess.set_local_ready(!lr);
+                        }
+                        ImGui::SameLine();
+                    }
+                    if (ImGui::Button("CHARACTER SELECT", ImVec2(200, 40))) {
+                        g_coop_screen = CoopScreen::CharSelect;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("LEAVE LOBBY", ImVec2(170, 40))) {
+                        sess.stop();
+                        g_coop_screen = CoopScreen::Closed;
+                    }
+                    ImGui::SetWindowFontScale(1.0f);
+                } else if (g_coop_screen == CoopScreen::CharSelect) {
+                    ImGui::SetWindowFontScale(1.3f);
+                    ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f), "CHARACTER SELECT (ORIGINAL HM2 SPRITES)");
+                    ImGui::Spacing();
+
+                    float card_w = (win_sz.x - 70.0f) * 0.25f;
+                    float card_h = win_sz.y * 0.56f;
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    uint8_t cur_sk = get_selected_skin();
+                    for (uint8_t i = 0; i < 4; ++i) {
+                        if (i > 0) ImGui::SameLine();
+                        const auto* sk = game::get_character_skin(i);
+                        bool sel = (cur_sk == i);
+                        if (sel) ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 1.0f, 0.9f, 1.0f));
+                        ImGui::BeginChild(static_cast<ImGuiID>(200 + i), ImVec2(card_w, card_h), true);
+                        ImGui::TextColored(sel ? ImVec4(0.0f, 1.0f, 0.8f, 1.0f) : ImVec4(1.0f, 1.0f, 1.0f, 1.0f),
+                                           "%s%s", sk ? sk->name.c_str() : "Skin", sel ? " [SELECTED]" : "");
+                        ImVec2 cpos = ImGui::GetCursorScreenPos();
+                        float cx = cpos.x + card_w * 0.45f;
+                        float cy = cpos.y + card_h * 0.36f;
+                        if (sk && sk->loaded) {
+                            size_t li = static_cast<size_t>(t_sec * 12.0f) % sk->legs_frames.size();
+                            size_t wi = static_cast<size_t>(t_sec * 9.0f) % sk->walk_frames.size();
+                            float spin = std::fmod(t_sec * 45.0f, 360.0f);
+                            draw_sprite_to(dl, sk->legs_tex, sk->legs_frames[li], cx, cy, 4.0f, spin);
+                            draw_sprite_to(dl, sk->torso_tex, sk->walk_frames[wi], cx, cy, 4.0f, spin);
+                        }
+                        ImGui::SetCursorPosY(card_h - 52.0f);
+                        if (ImGui::Button("SELECT", ImVec2(card_w - 20.0f, 38.0f))) {
+                            g_selected_skin = i;
+                        }
+                        ImGui::EndChild();
+                        if (sel) ImGui::PopStyleColor();
+                    }
+                    ImGui::Spacing();
+                    if (ImGui::Button(sess.role() != net::Role::None ? "BACK TO LOBBY" : "BACK", ImVec2(220, 42))) {
+                        g_coop_screen = (sess.role() != net::Role::None) ? CoopScreen::Lobby : CoopScreen::Main;
+                    }
+                    ImGui::SetWindowFontScale(1.0f);
+                } else if (g_coop_screen == CoopScreen::Settings) {
+                    ImGui::SetWindowFontScale(1.25f);
+                    ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f), "CO-OP SETTINGS");
+                    ImGui::Spacing();
+                    ImGui::PushItemWidth(320.0f);
+                    ImGui::InputText("Player Nickname", g_nick_buf, sizeof(g_nick_buf));
+                    ImGui::InputInt("UDP Port", &g_port);
+                    if (g_port < 1024) g_port = 1024;
+                    if (g_port > 65535) g_port = 65535;
+                    ImGui::PopItemWidth();
+                    ImGui::Spacing();
+                    ImGui::Text("EXE CRC32: 0x%08X", exe.crc32);
+                    ImGui::Text("Isolated Save Profile: %s", persist::get_coop_save_path().c_str());
+                    ImGui::Spacing();
+                    if (ImGui::Button("BACK", ImVec2(180, 40))) {
+                        g_coop_screen = CoopScreen::Main;
+                    }
+                    ImGui::SetWindowFontScale(1.0f);
+                }
+            }
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(5);
+        }
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.60f);
+    if (ImGui::Begin("##hm2_badge", nullptr,
+                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        const char* role_s = sess.role() == net::Role::Host ? "HOST" :
+                             (sess.role() == net::Role::Client ? "CLIENT" : "OFFLINE");
+        ImGui::Text("%s %s | %s | F8: Menu", MOD_NAME, MOD_VERSION, role_s);
+        if (sess.state() == net::ConnectionState::Connected) {
+            ImGui::SameLine();
+            ImGui::Text("| Peers: %d", sess.connected_peer_count());
+        }
+    }
+    ImGui::End();
+
+    if (g_menu_open) {
+        ImGui::SetNextWindowSize(ImVec2(490.0f, 340.0f), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("HM2 Co-op Lobby (F8)", &g_menu_open)) {
+            ImGui::Text("Mod: %s (proto %u) | CRC32: 0x%08X", MOD_VERSION, NET_PROTO_VERSION, exe.crc32);
+            if (gsnap.valid) {
+                ImGui::Text("Room: %d | View: (%.0f, %.0f) %.0fx%.0f | World: %u",
+                            gsnap.room_id, gsnap.view0.x, gsnap.view0.y,
+                            gsnap.view0.w, gsnap.view0.h,
+                            gsnap.world_instance_count);
+                if (gsnap.local_player.found) {
+                    ImGui::Text("Local [P%u]: pos=(%.1f, %.1f) ang=%.1f",
+                                sess.local_player_id() + 1,
+                                gsnap.local_player.x, gsnap.local_player.y,
+                                gsnap.local_player.angle);
+                    ImGui::Text("  obj=%d spr=%d img=%.1f",
+                                gsnap.local_player.object_index, gsnap.local_player.sprite_index,
+                                gsnap.local_player.image_index);
+                } else {
+                    ImGui::Text("Local Player: not in gameplay room");
+                }
+            }
+            ImGui::Separator();
+
+            if (sess.role() == net::Role::None) {
+                ImGui::InputText("Nick", g_nick_buf, sizeof(g_nick_buf));
+                ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
+                ImGui::InputInt("Port", &g_port);
+                if (g_port < 1024) g_port = 1024;
+                if (g_port > 65535) g_port = 65535;
+
+                if (ImGui::Button("Host Game", ImVec2(150, 0))) {
+                    sess.start_host(static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Join Game", ImVec2(150, 0))) {
+                    sess.start_client(g_ip_buf, static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                }
+            } else {
+                const char* st_str = "Disconnected";
+                switch (sess.state()) {
+                    case net::ConnectionState::Connecting: st_str = "Connecting..."; break;
+                    case net::ConnectionState::Connected:  st_str = "Connected"; break;
+                    case net::ConnectionState::Rejected:   st_str = "Rejected"; break;
+                    default: break;
+                }
+                ImGui::Text("State: %s%s (Port: %u)", st_str,
+                            sess.session_started() ? " [ACTIVE]" : " [LOBBY]", sess.local_port());
+                ImGui::Text("Packets Sent: %u | Recv: %u", sess.packets_sent(), sess.packets_recv());
+                ImGui::Separator();
+                ImGui::Text("Players:");
+                for (const auto& p : sess.peers()) {
+                    if (!p.occupied) continue;
+                    const char* role_tag = (p.player_id == 0) ? "[HOST]" : (p.ready ? "[READY]" : "[WAIT]");
+                    if (p.player_id != sess.local_player_id() && p.has_state) {
+                        auto ip = interp.sample(p.player_id, now_ms);
+                        ImGui::Text("  [P%u] %s %s | RTT:%ums | rm=%u (%.1f,%.1f) b=%u",
+                                    p.player_id + 1, p.nick.c_str(), role_tag, p.rtt_ms,
+                                    ip.room_id, ip.x, ip.y, ip.buffer_depth);
+                    } else {
+                        ImGui::Text("  [P%u] %s %s | RTT: %ums", p.player_id + 1, p.nick.c_str(), role_tag, p.rtt_ms);
+                    }
+                }
+                ImGui::Separator();
+                if (sess.state() == net::ConnectionState::Connected) {
+                    bool local_ready = (sess.local_player_id() < MAX_PLAYERS) && sess.peers()[sess.local_player_id()].ready;
+                    if (ImGui::Button(local_ready ? "Set Unready" : "Set Ready", ImVec2(130, 0))) {
+                        sess.set_local_ready(!local_ready);
+                    }
+                    if (sess.role() == net::Role::Host && !sess.session_started()) {
+                        ImGui::SameLine();
+                        if (ImGui::Button("Start Session", ImVec2(130, 0))) {
+                            sess.start_session(static_cast<uint32_t>(gsnap.valid ? gsnap.room_id : 0));
+                        }
+                    }
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button("Disconnect / Stop", ImVec2(150, 0))) {
+                    sess.stop();
+                }
+                {
+                    uint8_t cur_sk = get_selected_skin();
+                    const auto* sk = game::get_character_skin(cur_sk);
+                    std::string sk_lbl = std::string("Character: ") + (sk ? sk->name : "Default") + " (Cycle)";
+                    if (ImGui::Button(sk_lbl.c_str(), ImVec2(240, 0))) {
+                        g_selected_skin = (cur_sk + 1) % 4;
+                    }
+                }
+                if (sess.role() == net::Role::Host) {
+                    static int32_t cached_saved_room = -1;
+                    static uint32_t last_save_check_ms = 0;
+                    if (last_save_check_ms == 0 || now_ms - last_save_check_ms >= 1000) {
+                        last_save_check_ms = now_ms;
+                        std::vector<uint8_t> sdata;
+                        if (persist::load_coop_save(sdata) && sdata.size() >= 4) {
+                            std::memcpy(&cached_saved_room, sdata.data(), 4);
+                        }
+                    }
+                    if (cached_saved_room > 0) {
+                        ImGui::Text("Co-op Save: room=%d", cached_saved_room);
+                        if (gsnap.valid && gsnap.room_id > 0 && gsnap.room_id != 386 && gsnap.room_id != 265) {
+                            ImGui::SameLine();
+                            if (ImGui::Button("Resume Saved Room")) {
+                                game::request_room_change(cached_saved_room);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ImGui::End();
+    }
+
+    ImGui::EndFrame();
+    ImGui::Render();
+    ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+}
+
+} // namespace hm2coop::ui

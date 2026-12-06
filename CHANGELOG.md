@@ -1,0 +1,44 @@
+# Changelog
+
+## 1.0.0 (Public Friends Release — Milestones 1–14)
+
+### Добавлено (Milestone 14)
+- **Исправлена синхронизация масок в 4-Player Lobby:** все 4 слота корректно отображают индивидуальные маски (`P1: Jacket`, `P2: PigButcher`, `P3: Tiger`, `P4: Bear`, скриншот `18-four-player-lobby.png`).
+- **Публичный пакет `dist/HM2-Coop-v1.0.zip`:** умный установщик/деинсталлятор (`install.bat`, `uninstall.bat`) с автопоиском HM2, бэкапом конфликтующих DLL и проверкой файлов, полная документация (`README_RU.txt`, `README_EN.txt`, `INSTALLATION.md`, `HOST_GUIDE.md`, `JOIN_GUIDE.md`, `TROUBLESHOOTING.md`, `LICENSES_AND_NOTICES.txt`, `SHA256SUMS.txt`) и `FINAL_RELEASE_REPORT.md`.
+
+### Добавлено (Milestone 13 — Native Main Menu Integration)
+- **Интеграция в главное меню HM2 (`src/ui/overlay.cpp`, `src/core/mod_main.cpp`):** добавлен пункт `CO-OP [C]` прямо в оригинальное главное меню (`Room=0` после `265`), с блокировкой игрового ввода (`GetRawInputData`/`WndProc`) при открытии кооперативных экранов.
+- **Кооперативные экраны в стиле HM2:** `MAIN CO-OP MENU`, `JOIN GAME`, `FOUR-PLAYER LOBBY` (4 слота с оригинальными спрайтами, пингом, масками, статусами и выбором уровня), `CHARACTER SELECT` (превью `Jacket`, `PigButcher`, `Tiger`, `Bear`), `SETTINGS`; сохранено меню разработчика по `F8`.
+- **Визуальное подтверждение:** сняты скриншоты `16-main-menu-coop-entry.png` – `19-character-selection.png` на живых процессах `HotlineMiami2.exe`.
+
+### Добавлено (Milestone 12 — Original HM2 Character Rendering)
+- **Декодер `AGAR` WAD и `AGTEXTUREPACKER` `.meta` (`src/game/wad_sprites.cpp`):** чтение оригинальных PNG-атласов и UV-координат кадров напрямую из `hlm2_data_desktop.wad` (read-only) через Windows WIC в DX9Ex-текстуры (`D3DPOOL_SYSTEMMEM -> D3DPOOL_DEFAULT`).
+- **Оригинальные персонажи (`Jacket`, `PigButcher`, `Tiger`, `Bear`):** двухслойный рендер (оригинальные анимированные ноги + торс с поворотом), синхронизация выбора персонажа (`Character: <Name> (Cycle)` в `F8` меню), взгляда (по курсору `obj=38`) и состояния движения (`flags & 8`).
+- **Живой 4-player тест (`task-1085`):** подтверждена загрузка `4/4` атласов на всех 4 процессах, синхронный рендер в `Room=2` и синхронизация двери `(192, 452)` (`ang=32.5`) на всех 4 клиентах; сняты скриншоты `13`–`15`.
+
+### Добавлено (Milestone 11)
+- **Реальная физика и синхронизация дверей (`src/game/hm2_state.cpp`):** найдено точное смещение `image_angle` в `InstanceState` (`0x28 + 13 * 16`); реализованы `read_gml_real`/`write_gml_real` и подтверждена синхронизация двери `(192, 452)` в `Room=2` (`ang=38.2`, 28 мс).
+- **Release Candidate `v0.1.0-rc1` (`include/core/version.hpp`, `tools/release.py`):** собран пакет `dist/hm2-coop-v0.1.0-rc1`, проверены установка, запуск и удаление, подтверждена запись/чтение `coop_progress.dat` (`room_id=2, seq=5`).
+
+### Добавлено (Milestones 4–7)
+- **Визуальные доказательства (Milestone 4):** подтверждены скриншоты `03-player-detection.png`, `04-remote-player-rendered.png`, `05-movement-synchronization.png` из реального игрового мира (`Room=2`).
+- **Лобби-протокол и UI (`src/net/net_session.cpp`, `src/ui/overlay.cpp`):** добавлены пакеты `LobbyState`, `Ready`, `Start`; расширено окно лобби `F8` (`490x340`) с кнопками `Set Ready` и `Start Session`, статусами `[HOST]`/`[READY]`/`[WAIT]`.
+- **Синхронизация комнат (`RoomFlow`, Milestone 5):** перехват `RoomManager::Step` (`RVA 0xECD610`), безопасное переключение комнат в игровом потоке (`384 -> 118 -> 7 -> ...`) без крашей.
+- **Синхронизация дверей и событий (`Doors`, `StoryEvent`):** идентификация объектов дверей (`obj=25`, `par=25`) в `World`, синхронизация угла по `(x, y)` и передача `StoryEvent` (пауза/рестарт/диалог).
+- **4 игрока, сохранения и релиз (`src/persist/save_sync.cpp`, `tools/release.py`):** уникальные цвета 4 игроков, тест 4-player + `LobbyFull`, автоматический бэкап сохранений в `Documents\My Games\HotlineMiami2\coop_backups`, сборка дистрибутива в `dist/hm2-coop-v0.1.0`.
+- **Milestone 8–10 (Integration, Animated Characters, 4P Gameplay & SaveSync):**
+  - Анимированный многослойный рендер удалённых игроков (шагающие ноги, плечи, маска, цвета P1–P4).
+  - Живой тест 4 реальных процессов в одной комнате `Room=2` (`10-m10-four-players-in-game.png`).
+  - Синхронизация `PauseState` (`Escape`), `LevelRestart` и многочанковый `SaveSync`/`SaveAck` в изолированный профиль `coop_progress.dat` с кнопкой `Resume Saved Room`.
+
+### Добавлено
+- **Сборка и структура (`tools/build.py`, `CMakeLists.txt`):** модульная архитектура (`core`, `loader`, `game`, `net`, `ui`, `diag`), статическая линковка CRT (`/MT`) для x86 MSVC.
+- **Сетевой модуль (`src/net/`):** неблокирующий Winsock2 UDP транспорт, протокол `HM2C` (`HELLO`, `WELCOME`, `REJECT`, `PING`, `PONG`, `LEAVE`, `PLAYER_STATE`), сглаженный RTT, проверка версии протокола и `EXE CRC32`.
+- **Автотест сети (`tests/net_test_app.cpp`):** проверка подключения, обмена координатами и отклонения при несовпадении `EXE CRC32`.
+- **Прокси-загрузчик (`src/loader/winmm_proxy.cpp`, `tools/gen_winmm_proxy.py`):** полный прокси всех 192 экспортов `SysWOW64\winmm.dll` через naked `jmp`-трамплины без изменения оригинальных файлов игры.
+- **Диагностика (`src/diag/`):** потокобезопасный `coop.log` с кольцевым буфером последних логов/пакетов и SEH-обработчик критических сбоев (`coop_crash_log.txt`).
+- **Рендер-хук и UI (`src/core/mod_main.cpp`, `src/ui/overlay.cpp`):** перехват `Direct3DCreate9Ex -> IDirect3D9Ex::CreateDeviceEx -> IDirect3DDevice9::EndScene/Reset` с помощью MinHook, встроенный оверлей Dear ImGui (клавиша `F8`).
+- **Интеграция с HM2 (`src/game/hm2_state.cpp`):** чтение `RoomManager` (`RVA 0x15BA374`), текущего `room_id` (`RVA 0x15B98D4`), `View0`, обход интрузивного списка `World` (`RVA 0x15B9870`, `+0xFA8`/`+0xFAC`/`+0xD8`), чтение координат `RoomInstance` (`+0x60`/`+0x68`) и `InstanceState` (`sprite_index` `+0x1A8`, `image_index` `+0x1C8`, `direction` `+0x28+9*16`).
+- **Интерполяция и мировой рендер (`src/synchronization/interpolator.cpp`, `src/ui/overlay.cpp`):** буфер снапшотов с плавной линейной интерполяцией (`RemoteInterpolator`), отправка `PlayerStatePayload` и отрисовка маркера удалённого игрока в мировых координатах (`View0`) поверх игры.
+- **Визуальные доказательства:** добавлены реальные DX9-скриншоты `artifacts/screenshots/01-mod-loaded.png` и `02-multiplayer-connected.png`.
+- **Тестовый стенд (`tools/stand.py`):** изолированный запуск 2+ экземпляров `HotlineMiami2.exe` с `steam_appid.txt` и CLI-флагами `-coop_host` / `-coop_join`.
