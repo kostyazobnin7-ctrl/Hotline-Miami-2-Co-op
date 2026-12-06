@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace hm2coop::game {
@@ -44,6 +45,7 @@ void init_game_offsets(uintptr_t exe_base);
 GameSnapshot read_game_snapshot();
 bool request_room_change(int32_t target_room_id);
 void dump_world_objects(int32_t room_id);
+std::string describe_campaign_state();
 std::vector<DoorState> read_world_doors();
 int apply_world_doors(const std::vector<DoorState>& remote_doors);
 

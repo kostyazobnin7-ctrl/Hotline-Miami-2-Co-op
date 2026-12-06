@@ -285,6 +285,30 @@ bool install_room_step_hook(RoomPreStepCb pre_cb, RoomPostStepCb post_cb) {
     return true;
 }
 
+std::string describe_campaign_state() {
+    uintptr_t globals = 0;
+    if (!g_exe_base || !safe_read(g_exe_base + 0x15B99D8, globals) || !globals)
+        return "campaign globals unavailable";
+    // Capture raw Variants without resolving references or invoking game code.
+    static constexpr size_t fields[] = {0x4F60, 0xAA0, 0x530, 0x6D0, 0x660,
+                                       0x4FB0, 0x5040, 0x4FE0, 0x54A0};
+    std::string result;
+    for (size_t offset : fields) {
+        uint64_t value = 0;
+        int32_t type = -1;
+        char part[128];
+        if (safe_read(globals + offset, value) && safe_read(globals + offset + 8, type)) {
+            std::snprintf(part, sizeof(part), " G+%04X{tag=%d,bits=%016llX}",
+                          static_cast<unsigned>(offset), type,
+                          static_cast<unsigned long long>(value));
+        } else {
+            std::snprintf(part, sizeof(part), " G+%04X{unreadable}", static_cast<unsigned>(offset));
+        }
+        result += part;
+    }
+    return result;
+}
+
 void dump_world_objects(int32_t room_id) {
     if (!g_exe_base) return;
     uintptr_t world = 0;

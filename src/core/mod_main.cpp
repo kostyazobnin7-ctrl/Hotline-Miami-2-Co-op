@@ -608,6 +608,9 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
         return;
     }
     if (rf.room_id > 0 && rf.room_id != 386 && rf.room_id != 265) {
+        HM2_LOG_INFO("INIT", "Client pre-RoomFlow " + std::to_string(cur_room) + " -> " +
+                     std::to_string(rf.room_id) + " seq=" + std::to_string(rf.flow_seq) +
+                     " tid=" + std::to_string(GetCurrentThreadId()) + game::describe_campaign_state());
         out_override_room = rf.room_id;
         out_force_restart = (rf.flags & 1) != 0;
         char fbuf[128];
