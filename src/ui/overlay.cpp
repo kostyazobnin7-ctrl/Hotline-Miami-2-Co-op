@@ -54,7 +54,7 @@ char g_nick_buf[24] = "Player";
 char g_ip_buf[64] = "127.0.0.1";
 int  g_port = DEFAULT_PORT;
 
-constexpr UINT kRefreshInput = WM_APP + 0x4C2;
+UINT g_refresh_input_message = 0;
 InputGate g_raw_keys, g_window_keys, g_mouse_buttons, g_window_mouse_buttons;
 bool g_keyboard_blocked = false, g_mouse_blocked = false;
 bool g_has_focus = true;
@@ -112,7 +112,7 @@ LRESULT CALLBACK hook_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (g_initialized) ImGui::GetIO().AddFocusEvent(true);
     }
     refresh_input_capture();
-    if (msg == kRefreshInput) return 0;
+    if (g_refresh_input_message && msg == g_refresh_input_message) return 0;
     if (msg == WM_INPUT && p_orig_get_raw_input) {
         RAWINPUT raw{}; UINT size = sizeof(raw);
         const UINT got = p_orig_get_raw_input(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT,
@@ -207,6 +207,8 @@ LRESULT CALLBACK hook_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 bool init_overlay(HWND hwnd, IDirect3DDevice9* device) {
     if (g_initialized || !hwnd || !device) return g_initialized;
     g_hwnd = hwnd;
+    g_has_focus = GetForegroundWindow() == hwnd;
+    g_refresh_input_message = RegisterWindowMessageW(L"HM2Coop.InputCapture.Refresh.v1");
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -314,7 +316,7 @@ void render_overlay() {
         ImGui::GetIO().ClearInputKeys();
         HM2_LOG_INFO("INPUT", "Client session started: released Co-op menu input capture");
     }
-    PostMessageW(g_hwnd, kRefreshInput, 0, 0);
+    if (g_refresh_input_message) PostMessageW(g_hwnd, g_refresh_input_message, 0, 0);
 
     const auto& exe = core::get_exe_info();
     const auto& gsnap = core::get_latest_game_snapshot();
