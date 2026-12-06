@@ -1,0 +1,22 @@
+HM2 Co-op 1.1.0-dev.1 ? development checkpoint
+
+Implemented: preserve original RoomManager::Step byte return across callbacks.
+Implemented: client menu closes on session-start edge; tracked key/button releases;
+focus loss handling; registered window message for capture refresh.
+Implemented: raw campaign Variant diagnostics before client RoomFlow.
+Implemented: Sandbox preparation generator, no Sandbox/game auto-launch.
+
+Built: fresh Win32 Release under build_v11. Existing build_x86/dist preserved.
+Tests: room_step_contract, input_gate, network via CTest.
+Input test covers state transitions, not real Raw Input, Alt+Tab or game control.
+Game and separate physical PC verification: NOT PERFORMED.
+Crash fix, native initialization, multiplayer combat and full level completion: INCOMPLETE.
+
+WindowsSandbox.exe was not found on this machine. Generated configuration only.
+No host Documents/AppData are mapped. Game source and build mappings are read-only;
+only a new evidence directory is writable. Network disabled; licensed Steam/session
+setup remains unresolved. The script prepares a copy inside Sandbox but never launches it.
+Configuration reference: https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file
+
+Next: provision and verify isolated game environment, trace native argument B and
+context initialization, then implement acknowledged chapter startup.
