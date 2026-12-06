@@ -17,7 +17,7 @@ constexpr uintptr_t RVA_GLOBAL_ROOM_ID   = 0x15B98D4; // 0x19B98D4 - 0x400000
 constexpr uintptr_t RVA_WORLD_PTR        = 0x15B9870; // 0x19B9870 - 0x400000
 constexpr uintptr_t RVA_ROOM_MGR_STEP    = 0x0ECD610; // 0x12CD610 - 0x400000
 
-using RoomManagerStepFn = void(__fastcall*)(void* this_rm, void* edx);
+using RoomManagerStepFn = uint8_t(__fastcall*)(void* this_rm, void* edx);
 RoomManagerStepFn g_orig_room_step = nullptr;
 RoomPreStepCb g_pre_step_cb = nullptr;
 RoomPostStepCb g_post_step_cb = nullptr;
@@ -225,7 +225,7 @@ static int32_t read_rm_room_id(uintptr_t rm_addr) {
     return rid;
 }
 
-static void __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
+static uint8_t __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
     uintptr_t rm_addr = reinterpret_cast<uintptr_t>(this_rm);
     uintptr_t prev_room_ptr = 0;
     safe_read(rm_addr + 0x2E0, prev_room_ptr);
@@ -254,9 +254,7 @@ static void __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
         }
     }
 
-    if (g_orig_room_step) {
-        g_orig_room_step(this_rm, edx);
-    }
+    const uint8_t original_result = g_orig_room_step ? g_orig_room_step(this_rm, edx) : 0;
 
     uintptr_t new_room_ptr = 0;
     safe_read(rm_addr + 0x2E0, new_room_ptr);
@@ -266,6 +264,7 @@ static void __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
     if (g_post_step_cb) {
         g_post_step_cb(new_room, transitioned);
     }
+    return original_result;
 }
 
 bool install_room_step_hook(RoomPreStepCb pre_cb, RoomPostStepCb post_cb) {

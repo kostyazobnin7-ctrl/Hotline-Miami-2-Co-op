@@ -70,3 +70,7 @@ add_executable(hm2_net_test
 )
 target_include_directories(hm2_net_test PRIVATE include)
 target_link_libraries(hm2_net_test PRIVATE hm2_net hm2_diag)
+
+add_executable(hm2_room_step_contract_test tests/room_step_contract_test.cpp)
+target_include_directories(hm2_room_step_contract_test PRIVATE include)
+target_link_libraries(hm2_room_step_contract_test PRIVATE hm2_diag minhook)
