@@ -20,3 +20,13 @@ Configuration reference: https://learn.microsoft.com/en-us/windows/security/appl
 
 Next: provision and verify isolated game environment, trace native argument B and
 context initialization, then implement acknowledged chapter startup.
+
+2026-12-06 diagnostic preparation update:
+Runtime is BLOCKED: firmware virtualization disabled, Sandbox feature disabled,
+WindowsSandbox.exe absent, system disk under 1 GiB free. No admin actions or game launch.
+New offline/network-opt-in kits and future evidence: D:\HM2-Coop-Diagnostics.
+D: about 5.2 GiB free; guest copy plus chosen diagnostic reserve requires 8.57 GiB.
+Generator now freezes the mod DLL, hashes source and copied assets, rejects redirected
+Config, checks guest free space. Existing releases and installed game unchanged.
+Two fake-asset generator tests passed; PowerShell AST parse and git diff check passed.
+See V11_DIAGNOSTIC_NEXT_RUN.txt for B tracing, isolation alternatives and next task.
