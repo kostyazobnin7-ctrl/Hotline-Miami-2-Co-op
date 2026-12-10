@@ -25,6 +25,21 @@ int main() {
     const auto description = describe_campaign_state();
     if (description.find("G+0660{tag=1,bits=0000000000000000}") == std::string::npos) return 4;
     if (*reinterpret_cast<int32_t*>(globals + 0x668) != 1) return 5;
+    SYSTEM_INFO sys{};
+    GetSystemInfo(&sys);
+    const size_t page = sys.dwPageSize;
+    auto* memory = static_cast<unsigned char*>(VirtualAlloc(
+        nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) return 6;
+    DWORD original_protection = 0;
+    const bool protection_set = VirtualProtect(memory + page, page, PAGE_READONLY, &original_protection) != FALSE;
+    const bool protections_respected = protection_set &&
+        is_writable(memory, sizeof(int32_t)) &&
+        is_readable(memory + page, sizeof(int32_t)) &&
+        !is_writable(memory + page, sizeof(int32_t)) &&
+        !is_writable(memory + page - 1, sizeof(int32_t));
+    VirtualFree(memory, 0, MEM_RELEASE);
+    if (!protections_respected) return 7;
     g_exe_base = 0;
     std::puts("RoomManager::Step return contract: PASS (original called once, callbacks preserved)");
 }

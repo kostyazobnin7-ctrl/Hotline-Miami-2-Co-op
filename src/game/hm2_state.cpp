@@ -41,6 +41,19 @@ bool is_readable(const void* ptr, size_t bytes) {
     uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     return (start + bytes) <= region_end;
 }
+bool is_writable(const void* ptr, size_t bytes) {
+    if (!ptr || bytes == 0) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & PAGE_GUARD)) return false;
+    const DWORD access = mbi.Protect & 0xFFu;
+    if (access != PAGE_READWRITE && access != PAGE_WRITECOPY &&
+        access != PAGE_EXECUTE_READWRITE && access != PAGE_EXECUTE_WRITECOPY) return false;
+    const auto start = reinterpret_cast<uintptr_t>(ptr);
+    const auto base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    return start >= base && bytes <= mbi.RegionSize && start - base <= mbi.RegionSize - bytes;
+}
+
 
 template <typename T>
 bool safe_read(uintptr_t addr, T& out) {
@@ -209,7 +222,7 @@ GameSnapshot read_game_snapshot() {
 bool request_room_change(int32_t target_room_id) {
     if (!g_exe_base || target_room_id < 0) return false;
     auto* global_room = reinterpret_cast<int32_t*>(g_exe_base + RVA_GLOBAL_ROOM_ID);
-    if (!is_readable(global_room, sizeof(int32_t))) return false;
+    if (!is_writable(global_room, sizeof(*global_room))) return false;
     *global_room = target_room_id;
     return true;
 }
@@ -240,17 +253,18 @@ static uint8_t __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
         bool force_restart = false;
         g_pre_step_cb(pre_room, override_room, force_restart);
         if (override_room >= 0 && (override_room != pre_room || force_restart)) {
-            if (g_exe_base) {
-                auto* global_room = reinterpret_cast<int32_t*>(g_exe_base + RVA_GLOBAL_ROOM_ID);
-                if (is_readable(global_room, sizeof(int32_t))) {
-                    *global_room = override_room;
-                }
-            }
+            auto* global_room = g_exe_base
+                ? reinterpret_cast<int32_t*>(g_exe_base + RVA_GLOBAL_ROOM_ID) : nullptr;
             auto* pending_ptr = reinterpret_cast<int32_t*>(rm_addr + 0x2EC);
-            if (is_readable(pending_ptr, sizeof(int32_t))) {
+            // Do not partially update the engine's room state.
+            if (is_writable(global_room, sizeof(*global_room)) &&
+                is_writable(pending_ptr, sizeof(*pending_ptr))) {
+                *global_room = override_room;
                 *pending_ptr = override_room;
+                pre_pending = override_room;
+            } else {
+                HM2_LOG_WARN("GAME", "Skipped room override: engine room state is not writable");
             }
-            pre_pending = override_room;
         }
     }
 
