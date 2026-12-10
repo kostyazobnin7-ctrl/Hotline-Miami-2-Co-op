@@ -5,7 +5,41 @@
 #include <vector>
 namespace fs = std::filesystem;
 using namespace hm2coop::persist;
-int main() {
+namespace {
+bool run_probe(const fs::path& fixture_exe, const wchar_t* mode) {
+    // Execute a copy of this test program, never the real game.
+    std::wstring cmd = L"\"" + fixture_exe.native() + L"\" -coop_instance_saves " + mode;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(fixture_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, fixture_exe.parent_path().c_str(), &startup, &process)) return false;
+    CloseHandle(process.hThread);
+    const auto wait = WaitForSingleObject(process.hProcess, 5000);
+    DWORD code = 1;
+    const bool ok = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code) && code == 0;
+    if (wait == WAIT_TIMEOUT) {
+        TerminateProcess(process.hProcess, 1); // only our synthetic process handle
+        WaitForSingleObject(process.hProcess, 5000);
+    }
+    CloseHandle(process.hProcess);
+    return ok;
+}
+}
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring(argv[1]) == L"-coop_instance_saves") {
+        configure_instance_saves_from_command_line();
+        const std::wstring mode(argv[2]);
+        if (mode == L"probe-deny") {
+            std::vector<uint8_t> data;
+            return get_coop_save_path().empty() && !load_coop_save(data) && !write_coop_save({9}) &&
+                   !backup_local_saves() ? 0 : 20;
+        }
+        if (mode == L"probe-host") return write_coop_save({7}) && backup_local_saves() ? 0 : 21;
+        if (mode == L"probe-client") return write_coop_save({8}) && backup_local_saves() ? 0 : 22;
+        return 23;
+    }
+    if (argc != 1) return 24;
     constexpr wchar_t base[] = L"hm2-instance-save-test-";
     const auto temp = fs::temp_directory_path();
     const auto root = temp / (std::wstring(base) + std::to_wstring(GetCurrentProcessId()) +
@@ -37,6 +71,7 @@ int main() {
             }
             remove_exact(run / L"receipt.json");
             remove_exact(path / L"unrelated.bin");
+            remove_exact(path / L"invalid-probe.exe");
             remove_exact(run);
             remove_exact(diagnostics);
             remove_exact(path);
@@ -49,8 +84,27 @@ int main() {
     const auto client_exe = client / L"Game" / L"HotlineMiami2.exe";
     fs::create_directories(host_exe.parent_path());
     fs::create_directories(client_exe.parent_path());
-    std::ofstream(host_exe) << "synthetic";
-    std::ofstream(client_exe) << "synthetic";
+    // From both synthetic staged directories, exercise the production Win32 argument reader.
+    wchar_t current[MAX_PATH]{};
+    const auto current_len = GetModuleFileNameW(nullptr, current, MAX_PATH);
+    if (!current_len || current_len >= MAX_PATH) return 25;
+    const auto invalid_probe = root / L"invalid-probe.exe";
+    fs::copy_file(current, host_exe);
+    fs::copy_file(current, client_exe);
+    fs::copy_file(current, invalid_probe);
+    std::ofstream(run / L"receipt.json") << "{}";
+    if (!run_probe(host_exe, L"probe-host") || !run_probe(client_exe, L"probe-client") ||
+        !run_probe(invalid_probe, L"probe-deny")) return 26;
+    for (const auto& role : {host, client}) {
+        const int expected = role == host ? 7 : 8;
+        const auto mod = role / L"ModSaves";
+        for (const auto* dir : {L"coop_profile", L"coop_backups"}) {
+            const auto leaf = mod / dir / L"coop_progress.dat";
+            if (std::ifstream(leaf, std::ios::binary).get() != expected) return 27;
+            if (!fs::remove(leaf)) return 28; // remove only the known synthetic leaf before API cases
+        }
+    }
+
     std::ofstream(run / L"receipt.json") << "{}";
     const auto vanilla = host_exe.parent_path() / L"savedata.vfs";
     std::ofstream(vanilla) << "vanilla sentinel";
