@@ -6,6 +6,10 @@ static uint8_t expected;
 static int calls, posts;
 static uint8_t __fastcall original(void*, void*) { ++calls; return expected; }
 static void post(int32_t, bool) { ++posts; SetLastError(123); }
+static constexpr int32_t target_room = 42;
+static void request_transition(int32_t, int32_t& override_room, bool&) {
+    override_room = target_room;
+}
 int main() {
     static_assert(std::is_same_v<RoomManagerStepFn, uint8_t(__fastcall*)(void*, void*)>);
     alignas(8) unsigned char manager[0x300]{};
@@ -18,6 +22,20 @@ int main() {
         if (hook_RoomManager_Step(manager, nullptr) != expected) return 1;
     }
     if (calls != 3 || posts != 3) return 2;
+    auto& pending = *reinterpret_cast<int32_t*>(manager + 0x2EC);
+    auto step_preserves_contract = [&] {
+        const auto before_calls = calls;
+        const auto before_posts = posts;
+        expected = 0xA5;
+        return hook_RoomManager_Step(manager, nullptr) == expected &&
+            calls == before_calls + 1 && posts == before_posts + 1;
+    };
+    g_pre_step_cb = request_transition;
+    if (!step_preserves_contract() || pending != -1) return 8;
+    int32_t global_room = 7;
+    g_exe_base = reinterpret_cast<uintptr_t>(&global_room) - RVA_GLOBAL_ROOM_ID;
+    if (!step_preserves_contract() || global_room != target_room || pending != target_room) return 9;
+    g_pre_step_cb = nullptr;
     alignas(8) unsigned char globals[0x5100]{};
     uintptr_t global_pointer = reinterpret_cast<uintptr_t>(globals);
     g_exe_base = reinterpret_cast<uintptr_t>(&global_pointer) - 0x15B99D8;
