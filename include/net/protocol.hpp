@@ -29,7 +29,8 @@ enum class MsgType : uint8_t {
     Doors       = 12,
     StoryEvent  = 13,
     SaveSync    = 14,
-    SaveAck     = 15
+    SaveAck     = 15,
+    LobbyMask   = 16
 };
 
 enum class RejectReason : uint8_t {
@@ -54,6 +55,7 @@ struct HelloPayload {
     char     mod_version[16];
     char     nick[MAX_NICK_LEN];
     uint32_t exe_crc32;
+    uint64_t lobby_request;
 };
 
 struct WelcomePayload {
@@ -61,6 +63,8 @@ struct WelcomePayload {
     uint8_t  max_players;
     uint16_t reserved;
     char     host_nick[MAX_NICK_LEN];
+    uint64_t lobby_generation;
+    uint64_t lobby_request;
 };
 
 struct RejectPayload {
@@ -88,7 +92,7 @@ struct LobbyPeerEntry {
     uint8_t  player_id;
     uint8_t  occupied;
     uint8_t  ready;
-    uint8_t  reserved;
+    uint8_t  mask_choice; // zero = Auto/unknown; 1..4 = explicit
     uint16_t rtt_ms;
     char     nick[MAX_NICK_LEN];
 };
@@ -98,6 +102,12 @@ struct LobbyStatePayload {
     uint8_t        max_players;
     uint16_t       reserved;
     LobbyPeerEntry entries[4];
+    uint64_t lobby_generation;
+};
+
+struct LobbyMaskPayload {
+    uint64_t lobby_generation;
+    uint8_t mask_choice;
 };
 
 struct ReadyPayload {

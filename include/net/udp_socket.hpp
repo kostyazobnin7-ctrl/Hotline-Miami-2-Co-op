@@ -26,7 +26,7 @@ public:
     static bool init_network_subsystem();
     static void shutdown_network_subsystem();
 
-    bool open(uint16_t bind_port, bool try_range = false, int max_tries = 8);
+    bool open(uint16_t bind_port, bool try_range = false, int max_tries = 8, bool loopback_only = false);
     void close();
     bool is_open() const { return sock_ != INVALID_HANDLE_VAL; }
     uint16_t local_port() const { return local_port_; }

@@ -2,17 +2,30 @@
 #include "diag/logger.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 
 namespace hm2coop::net {
+
+namespace {
+uint64_t next_lobby_generation() {
+    static std::atomic<uint64_t> next{static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count())};
+    return ++next;
+}
+bool newest(uint32_t value, uint32_t previous) {
+    const uint32_t distance = value - previous;
+    return distance != 0 && distance < 0x80000000u;
+}
+}
 
 NetSession::~NetSession() {
     stop();
 }
 
-bool NetSession::start_host(uint16_t port, const std::string& nick, uint32_t exe_crc32) {
+bool NetSession::start_host(uint16_t port, const std::string& nick, uint32_t exe_crc32, bool loopback_only) {
     stop();
-    if (!sock_.open(port, false)) {
+    if (!sock_.open(port, false, 8, loopback_only)) {
         return false;
     }
     role_ = Role::Host;
@@ -28,22 +41,24 @@ bool NetSession::start_host(uint16_t port, const std::string& nick, uint32_t exe
     peers_[0].ready = true;
     peers_[0].player_id = 0;
     peers_[0].nick = local_nick_;
+    peers_[0].mask_choice = local_mask_choice_;
 
     HM2_LOG_INFO("NET", "Host started on port " + std::to_string(port) + " nick=" + local_nick_);
     return true;
 }
 
-bool NetSession::start_client(const std::string& host_ip, uint16_t port, const std::string& nick, uint32_t exe_crc32) {
+bool NetSession::start_client(const std::string& host_ip, uint16_t port, const std::string& nick, uint32_t exe_crc32, bool loopback_only) {
     stop();
     if (!Endpoint::parse(host_ip, port, host_ep_)) {
         HM2_LOG_ERR("NET", "Invalid host IP: " + host_ip);
         return false;
     }
-    if (!sock_.open(static_cast<uint16_t>(port + 1), true, 8)) {
+    if (!sock_.open(static_cast<uint16_t>(port + 1), true, 8, loopback_only)) {
         return false;
     }
     role_ = Role::Client;
     state_ = ConnectionState::Connecting;
+    lobby_request_ = next_lobby_generation();
     reject_reason_ = RejectReason::None;
     session_started_ = false;
     local_id_ = 0;
@@ -72,6 +87,9 @@ void NetSession::stop() {
     reject_reason_ = RejectReason::None;
     session_started_ = false;
     last_lobby_broadcast_ms_ = 0;
+    lobby_generation_ = 0;
+    last_lobby_seq_ = 0;
+    last_mask_send_ms_ = 0;
     for (auto& p : peers_) {
         p = PeerSlot{};
     }
@@ -117,10 +135,17 @@ void NetSession::update(uint32_t now_ms) {
                 std::strncpy(hp.mod_version, MOD_VERSION, sizeof(hp.mod_version) - 1);
                 std::strncpy(hp.nick, local_nick_.c_str(), sizeof(hp.nick) - 1);
                 hp.exe_crc32 = local_exe_crc_;
+                hp.lobby_request = lobby_request_;
                 send_raw(host_ep_, MsgType::Hello, &hp, sizeof(hp));
                 last_hello_ms_ = now_ms;
             }
         } else if (state_ == ConnectionState::Connected) {
+            if (lobby_generation_ && !session_started_ &&
+                (last_mask_send_ms_ == 0 || now_ms - last_mask_send_ms_ >= 500)) {
+                LobbyMaskPayload mp{lobby_generation_, local_mask_choice_};
+                send_raw(host_ep_, MsgType::LobbyMask, &mp, sizeof(mp));
+                last_mask_send_ms_ = now_ms;
+            }
             auto& host_slot = peers_[0];
             if (host_slot.last_recv_ms != 0 && now_ms - host_slot.last_recv_ms > PEER_TIMEOUT_MS) {
                 HM2_LOG_WARN("NET", "Host timed out");
@@ -197,7 +222,8 @@ void NetSession::handle_packet(const Endpoint& src, const uint8_t* data, size_t 
     switch (type) {
         case MsgType::Welcome:     handle_welcome(src, payload, plen, now_ms); break;
         case MsgType::Reject:      handle_reject(payload, plen); break;
-        case MsgType::LobbyState:  handle_lobby_state(src, payload, plen, now_ms); break;
+        case MsgType::LobbyState:  handle_lobby_state(src, hdr.seq, payload, plen, now_ms); break;
+        case MsgType::LobbyMask:   handle_lobby_mask(src, hdr.seq, payload, plen); break;
         case MsgType::Ready:       handle_ready(src, payload, plen, now_ms); break;
         case MsgType::Start:       handle_start(src, payload, plen, now_ms); break;
         case MsgType::Ping:        handle_ping(src, hdr, payload, plen, now_ms); break;
@@ -214,9 +240,9 @@ void NetSession::handle_packet(const Endpoint& src, const uint8_t* data, size_t 
 }
 
 void NetSession::handle_hello(const Endpoint& src, const PacketHeader& hdr, const uint8_t* payload, size_t plen, uint32_t now_ms) {
-    if (role_ != Role::Host || plen < sizeof(HelloPayload)) return;
+    if (role_ != Role::Host || plen < offsetof(HelloPayload, lobby_request)) return;
     HelloPayload hp{};
-    std::memcpy(&hp, payload, sizeof(hp));
+    std::memcpy(&hp, payload, std::min(plen, sizeof(hp)));
     hp.mod_version[sizeof(hp.mod_version) - 1] = '\0';
     hp.nick[sizeof(hp.nick) - 1] = '\0';
 
@@ -237,9 +263,12 @@ void NetSession::handle_hello(const Endpoint& src, const PacketHeader& hdr, cons
         return;
     }
 
+    if (!hp.lobby_request) return;
     int existing = find_peer_by_endpoint(src);
     if (existing > 0) {
-        WelcomePayload wp{static_cast<uint8_t>(existing), MAX_PLAYERS, 0, {}};
+        // A new connection at the same endpoint must wait for Leave or peer timeout.
+        if (peers_[existing].lobby_request != hp.lobby_request) return;
+        WelcomePayload wp{static_cast<uint8_t>(existing), MAX_PLAYERS, 0, {}, peers_[existing].lobby_generation, hp.lobby_request};
         std::strncpy(wp.host_nick, local_nick_.c_str(), sizeof(wp.host_nick) - 1);
         send_raw(src, MsgType::Welcome, &wp, sizeof(wp));
         peers_[existing].last_recv_ms = now_ms;
@@ -255,7 +284,9 @@ void NetSession::handle_hello(const Endpoint& src, const PacketHeader& hdr, cons
             peers_[i].ep = src;
             peers_[i].last_recv_ms = now_ms;
 
-            WelcomePayload wp{static_cast<uint8_t>(i), MAX_PLAYERS, 0, {}};
+            peers_[i].lobby_generation = next_lobby_generation();
+            peers_[i].lobby_request = hp.lobby_request;
+            WelcomePayload wp{static_cast<uint8_t>(i), MAX_PLAYERS, 0, {}, peers_[i].lobby_generation, hp.lobby_request};
             std::strncpy(wp.host_nick, local_nick_.c_str(), sizeof(wp.host_nick) - 1);
             send_raw(src, MsgType::Welcome, &wp, sizeof(wp));
             HM2_LOG_INFO("NET", "Client joined slot " + std::to_string(i) + ": " + peers_[i].nick + " (" + src.to_string() + ")");
@@ -277,10 +308,12 @@ void NetSession::handle_hello(const Endpoint& src, const PacketHeader& hdr, cons
 }
 
 void NetSession::handle_welcome(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
-    if (role_ != Role::Client || !(src == host_ep_) || plen < sizeof(WelcomePayload)) return;
+    if (role_ != Role::Client || state_ != ConnectionState::Connecting || !(src == host_ep_) || plen < sizeof(WelcomePayload)) return;
     WelcomePayload wp{};
     std::memcpy(&wp, payload, sizeof(wp));
     wp.host_nick[sizeof(wp.host_nick) - 1] = '\0';
+    if (wp.player_id == 0 || wp.player_id >= MAX_PLAYERS || !wp.lobby_generation || wp.lobby_request != lobby_request_) return;
+    lobby_generation_ = wp.lobby_generation;
     local_id_ = wp.player_id;
     state_ = ConnectionState::Connected;
     peers_[0].occupied = true;
@@ -413,20 +446,25 @@ void NetSession::broadcast_lobby_state() {
         ls.entries[i].player_id = static_cast<uint8_t>(i);
         ls.entries[i].occupied = peers_[i].occupied ? 1 : 0;
         ls.entries[i].ready = peers_[i].ready ? 1 : 0;
+        ls.entries[i].mask_choice = peers_[i].mask_choice;
         ls.entries[i].rtt_ms = static_cast<uint16_t>(std::min<uint32_t>(peers_[i].rtt_ms, 65535u));
         std::strncpy(ls.entries[i].nick, peers_[i].nick.c_str(), MAX_NICK_LEN - 1);
     }
     for (size_t i = 1; i < peers_.size(); ++i) {
         if (peers_[i].occupied) {
+            ls.lobby_generation = peers_[i].lobby_generation;
             send_raw(peers_[i].ep, MsgType::LobbyState, &ls, sizeof(ls));
         }
     }
 }
 
-void NetSession::handle_lobby_state(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
+void NetSession::handle_lobby_state(const Endpoint& src, uint32_t seq, const uint8_t* payload, size_t plen, uint32_t now_ms) {
     if (role_ != Role::Client || !(src == host_ep_) || plen < sizeof(LobbyStatePayload)) return;
     LobbyStatePayload ls{};
     std::memcpy(&ls, payload, sizeof(ls));
+    if (!lobby_generation_ || ls.lobby_generation != lobby_generation_ ||
+        (last_lobby_seq_ && !newest(seq, last_lobby_seq_))) return;
+    last_lobby_seq_ = seq;
     peers_[0].last_recv_ms = now_ms;
     session_started_ = (ls.started != 0);
     for (size_t i = 0; i < MAX_PLAYERS && i < 4; ++i) {
@@ -435,6 +473,7 @@ void NetSession::handle_lobby_state(const Endpoint& src, const uint8_t* payload,
             peers_[i].occupied = true;
             peers_[i].player_id = e.player_id;
             peers_[i].ready = (e.ready != 0);
+            peers_[i].mask_choice = e.mask_choice <= 4 ? e.mask_choice : 0;
             if (i != 0) {
                 peers_[i].rtt_ms = e.rtt_ms;
             }
@@ -446,6 +485,31 @@ void NetSession::handle_lobby_state(const Endpoint& src, const uint8_t* payload,
             peers_[i] = PeerSlot{};
         }
     }
+}
+
+void NetSession::set_local_mask_choice(uint8_t choice) {
+    if (choice > 4 || local_mask_choice_ == choice) return;
+    local_mask_choice_ = choice;
+    last_mask_send_ms_ = 0;
+    if (role_ == Role::Host && !session_started_) {
+        peers_[0].mask_choice = choice;
+        broadcast_lobby_state();
+    }
+}
+
+void NetSession::handle_lobby_mask(const Endpoint& src, uint32_t seq, const uint8_t* payload, size_t plen) {
+    if (role_ != Role::Host || session_started_ || plen != sizeof(LobbyMaskPayload)) return;
+    const int idx = find_peer_by_endpoint(src);
+    if (idx <= 0) return;
+    LobbyMaskPayload mp{};
+    std::memcpy(&mp, payload, sizeof(mp));
+    auto& p = peers_[idx];
+    if (mp.lobby_generation != p.lobby_generation || mp.mask_choice > 4 ||
+        (p.last_mask_seq && !newest(seq, p.last_mask_seq))) return;
+    p.last_mask_seq = seq;
+    if (p.mask_choice == mp.mask_choice) return;
+    p.mask_choice = mp.mask_choice;
+    broadcast_lobby_state();
 }
 
 void NetSession::handle_ready(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {

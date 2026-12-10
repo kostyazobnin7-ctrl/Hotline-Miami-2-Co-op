@@ -28,7 +28,7 @@ WNDPROC g_orig_wndproc = nullptr;
 bool g_initialized = false;
 bool g_menu_open = false; // F8 toggles developer diagnostic overlay
 std::atomic<CoopScreen> g_coop_screen{CoopScreen::Closed};
-int  g_selected_skin = -1; // -1 = auto by player_id % 4
+std::atomic<int> g_selected_skin{-1}; // -1 = auto by player_id % 4
 
 using fn_GetRawInputData = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
 fn_GetRawInputData p_orig_get_raw_input = nullptr;
@@ -314,8 +314,14 @@ void set_menu_open(bool open) {
 }
 
 uint8_t get_selected_skin() {
-    if (g_selected_skin >= 0 && g_selected_skin < 4) return static_cast<uint8_t>(g_selected_skin);
+    const int choice = g_selected_skin.load();
+    if (choice >= 0 && choice < 4) return static_cast<uint8_t>(choice);
     return static_cast<uint8_t>(core::get_net_session().local_player_id() % 4);
+}
+
+uint8_t get_lobby_mask_choice() {
+    const int choice = g_selected_skin.load();
+    return choice >= 0 && choice < 4 ? static_cast<uint8_t>(choice + 1) : 0;
 }
 
 CoopScreen get_coop_screen() {
@@ -608,11 +614,13 @@ void render_overlay() {
 
                             // Gameplay snapshots are not an authoritative lobby selection.
                             const bool is_local = p.player_id == sess.local_player_id();
-                            const auto* sk = is_local ? game::get_character_skin(get_selected_skin()) : nullptr;
+                            const auto* sk = is_local ? game::get_character_skin(get_selected_skin()) :
+                                (p.mask_choice ? game::get_character_skin(p.mask_choice - 1) : nullptr);
                             if (is_local) {
                                 ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "Local mask: %s%s", sk ? sk->name.c_str() : "Default", g_selected_skin < 0 ? " (Auto)" : "");
                             } else {
-                                ImGui::TextDisabled("Mask choice not synced");
+                                if (p.mask_choice) ImGui::Text("Mask: %s", sk ? sk->name.c_str() : "Unavailable");
+                                else ImGui::TextDisabled("Mask: Auto or not selected");
                             }
 
                             ImVec2 cpos = ImGui::GetCursorScreenPos();

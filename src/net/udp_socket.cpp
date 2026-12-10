@@ -42,7 +42,7 @@ UdpSocket::~UdpSocket() {
     close();
 }
 
-bool UdpSocket::open(uint16_t bind_port, bool try_range, int max_tries) {
+bool UdpSocket::open(uint16_t bind_port, bool try_range, int max_tries, bool loopback_only) {
     close();
     int tries = try_range ? max_tries : 1;
     for (int i = 0; i < tries; ++i) {
@@ -61,7 +61,7 @@ bool UdpSocket::open(uint16_t bind_port, bool try_range, int max_tries) {
 
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        addr.sin_addr.s_addr = htonl(loopback_only ? INADDR_LOOPBACK : INADDR_ANY);
         addr.sin_port = htons(p);
 
         if (bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {

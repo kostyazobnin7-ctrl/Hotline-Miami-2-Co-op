@@ -215,6 +215,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
     g_latest_gsnap = gsnap;
 
     uint32_t now_ms = get_now_ms();
+    g_net_session.set_local_mask_choice(ui::get_lobby_mask_choice());
     g_net_session.update(now_ms);
 
     if (g_autotest && g_net_session.state() == net::ConnectionState::Connected) {

@@ -33,6 +33,10 @@ struct PeerSlot {
     uint32_t    last_recv_ms = 0;
     uint32_t    last_ping_sent_ms = 0;
     uint32_t    rtt_ms = 0;
+    uint8_t     mask_choice = 0;
+    uint64_t    lobby_generation = 0;
+    uint64_t    lobby_request = 0;
+    uint32_t    last_mask_seq = 0;
     bool        has_state = false;
     PlayerStatePayload last_state{};
 };
@@ -42,13 +46,14 @@ public:
     NetSession() = default;
     ~NetSession();
 
-    bool start_host(uint16_t port, const std::string& nick, uint32_t exe_crc32);
-    bool start_client(const std::string& host_ip, uint16_t port, const std::string& nick, uint32_t exe_crc32);
+    bool start_host(uint16_t port, const std::string& nick, uint32_t exe_crc32, bool loopback_only = false);
+    bool start_client(const std::string& host_ip, uint16_t port, const std::string& nick, uint32_t exe_crc32, bool loopback_only = false);
     void stop();
 
     void update(uint32_t now_ms);
     void send_local_player_state(const PlayerStatePayload& st);
     void set_local_ready(bool ready);
+    void set_local_mask_choice(uint8_t choice);
     void start_session(uint32_t room_id = 0);
     void send_room_flow(const RoomFlowPayload& rf);
     bool consume_pending_room_flow(RoomFlowPayload& out);
@@ -81,7 +86,8 @@ private:
     void handle_pong(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void handle_leave(const Endpoint& src);
     void handle_player_state(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
-    void handle_lobby_state(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
+    void handle_lobby_state(const Endpoint& src, uint32_t seq, const uint8_t* payload, size_t plen, uint32_t now_ms);
+    void handle_lobby_mask(const Endpoint& src, uint32_t seq, const uint8_t* payload, size_t plen);
     void handle_ready(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void handle_start(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void handle_room_flow(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
@@ -101,6 +107,11 @@ private:
     bool session_started_ = false;
     uint32_t last_lobby_broadcast_ms_ = 0;
 
+    uint64_t lobby_generation_ = 0;
+    uint64_t lobby_request_ = 0;
+    uint32_t last_lobby_seq_ = 0;
+    uint32_t last_mask_send_ms_ = 0;
+    uint8_t local_mask_choice_ = 0;
     uint8_t local_id_ = 0;
     std::string local_nick_;
     uint32_t local_exe_crc_ = 0;

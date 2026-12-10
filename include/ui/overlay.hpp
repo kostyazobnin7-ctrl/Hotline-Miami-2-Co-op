@@ -15,6 +15,7 @@ bool is_menu_open();
 void set_menu_open(bool open);
 void inject_raw_key(uint16_t vk, bool down);
 uint8_t get_selected_skin();
+uint8_t get_lobby_mask_choice();
 
 enum class CoopScreen : uint8_t {
     Closed     = 0,
