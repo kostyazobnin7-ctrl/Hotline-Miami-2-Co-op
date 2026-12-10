@@ -610,7 +610,7 @@ void render_overlay() {
                             const bool is_local = p.player_id == sess.local_player_id();
                             const auto* sk = is_local ? game::get_character_skin(get_selected_skin()) : nullptr;
                             if (is_local) {
-                                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "Local mask: %s", sk ? sk->name.c_str() : "Default");
+                                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "Local mask: %s%s", sk ? sk->name.c_str() : "Default", g_selected_skin < 0 ? " (Auto)" : "");
                             } else {
                                 ImGui::TextDisabled("Mask choice not synced");
                             }
@@ -679,11 +679,13 @@ void render_overlay() {
                     for (uint8_t i = 0; i < 4; ++i) {
                         if (i > 0) ImGui::SameLine();
                         const auto* sk = game::get_character_skin(i);
-                        bool sel = (cur_sk == i);
+                        const bool explicit_choice = (g_selected_skin == i);
+                        const bool automatic_preview = (g_selected_skin < 0 && cur_sk == i);
+                        const bool sel = explicit_choice || automatic_preview;
                         if (sel) ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 1.0f, 0.9f, 1.0f));
                         ImGui::BeginChild(static_cast<ImGuiID>(200 + i), ImVec2(card_w, card_h), true);
                         ImGui::TextColored(sel ? ImVec4(0.0f, 1.0f, 0.8f, 1.0f) : ImVec4(1.0f, 1.0f, 1.0f, 1.0f),
-                                           "%s%s", sk ? sk->name.c_str() : "Skin", sel ? " [SELECTED]" : "");
+                                           "%s%s", sk ? sk->name.c_str() : "Skin", explicit_choice ? " [SELECTED]" : (automatic_preview ? " [AUTO]" : ""));
                         ImVec2 cpos = ImGui::GetCursorScreenPos();
                         float cx = cpos.x + card_w * 0.45f;
                         float cy = cpos.y + card_h * 0.36f;
@@ -702,6 +704,12 @@ void render_overlay() {
                         if (sel) ImGui::PopStyleColor();
                     }
                     ImGui::Spacing();
+                    ImGui::BeginDisabled(g_selected_skin < 0);
+                    if (ImGui::Button("USE SLOT DEFAULT (AUTO)", ImVec2(250, 42))) {
+                        g_selected_skin = -1;
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
                     if (ImGui::Button(sess.role() != net::Role::None ? "BACK TO LOBBY" : "BACK", ImVec2(220, 42))) {
                         g_coop_screen = (sess.role() != net::Role::None) ? CoopScreen::Lobby : CoopScreen::Main;
                     }
@@ -830,7 +838,7 @@ void render_overlay() {
                 {
                     uint8_t cur_sk = get_selected_skin();
                     const auto* sk = game::get_character_skin(cur_sk);
-                    std::string sk_lbl = std::string("Character: ") + (sk ? sk->name : "Default") + " (Cycle)";
+                    std::string sk_lbl = std::string("Local mask: ") + (sk ? sk->name : "Default") + (g_selected_skin < 0 ? " (Auto; Cycle)" : " (Cycle)");
                     if (ImGui::Button(sk_lbl.c_str(), ImVec2(240, 0))) {
                         g_selected_skin = (cur_sk + 1) % 4;
                     }
