@@ -31,13 +31,17 @@ if($documents){
  $relative='My Games\HotlineMiami2'
  $shared=Join-Path $documents $relative
  foreach($role in @('Host','Client')){
-  "$role profile (same-identity candidate): "+(Join-Path $shared 'coop_profile\coop_progress.dat')
-  "$role backups (same-identity candidate): "+(Join-Path $shared 'coop_backups')
+  "$role profile (legacy/no-opt-in candidate): "+(Join-Path $shared 'coop_profile\coop_progress.dat')
+  "$role backups (legacy/no-opt-in candidate): "+(Join-Path $shared 'coop_backups')
  }
  "Vanilla candidate (not observed at runtime): "+(Join-Path $shared 'savedata.vfs')
- 'BLOCKED: Host and Client in the same Windows identity resolve coop_profile\coop_progress.dat and coop_backups under the same Documents save root regardless of their Game folders.'
+ 'LEGACY (no opt-in): Host and Client in the same Windows identity resolve coop_profile\coop_progress.dat and coop_backups under the same Documents save root regardless of their Game folders.'
 }else{
  'BLOCKED: verifier Documents root unavailable; mod coop_profile\coop_progress.dat and coop_backups routing cannot be established.'
+}
+foreach($role in @('Host','Client')){
+ $mod=Join-Path $r "$role\ModSaves"
+ "$role mod-only opt-in candidate (requires supporting DLL and -coop_instance_saves; runtime unverified): $mod"
 }
 'Both real process identities and their final Documents targets, including folder redirections: UNPROVEN.'
 'Vanilla savedata.vfs and Steam userdata write targets: UNPROVEN. Steam Cloud configuration, account isolation and synchronization behavior: UNPROVEN.'

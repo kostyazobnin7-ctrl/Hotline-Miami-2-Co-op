@@ -9,3 +9,10 @@ The audited CLI forms are host `-coop_host -coop_port P -coop_nick Host` and cli
 
 ## Phase two: path evidence
 The verifier reports each EXE-relative log path and checks any existing log is a regular non-link file. The EXE-relative routing comes from source, not a game run. Reserved role directories do not redirect writes. The mod uses Windows Personal Documents / My Games / HotlineMiami2 for both coop_profile/coop_progress.dat and coop_backups. A same-identity launch shares that root even with different executables. The verifier's own Documents path is not a measurement of either future game process. Prove real runtime identities and final redirected targets, vanilla savedata.vfs, Steam userdata and Cloud isolation independently; the launcher remains closed.
+
+To stage a newer trusted build without changing the source stage, pass -ModDll
+(pointing to winmm.dll) and -ModSha256 (a pinned expected hash from the trusted
+build record). Setup still verifies the original staging receipt, then copies
+the selected DLL into each fresh role and records its source and verified hash.
+This only prepares files: the start scripts remain blocked. No Steam metadata,
+vanilla saves or prior stage are copied or modified.
