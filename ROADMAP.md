@@ -4,7 +4,7 @@ Development, not release-ready. The order below is a release gate, not a claim t
 
 | Stage | Implemented or documented | Remaining evidence |
 | --- | --- | --- |
-| A. UI | Overlay, character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). | Verify menu behavior in the game and Jacket/Martin as distinct selectable, rendered characters on all peers. |
+| A. UI | Overlay, local character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). Remote lobby slots no longer guess character choice (`b5b7c6b`). | Add a selected-character field to the lobby protocol for actual remote synchronization. Verify menu behavior and Jacket/Martin as distinct selectable, rendered characters in game. |
 | B. Lobby/network | Standalone loopback covers normal connection, lobby messages and state exchange; a bind failure no longer takes the host to the lobby (`fd2b52e`). | Verify real lobby Ready/Start, 2/3/4 slots, and ordinary disconnect/rejoin using legitimate Steam sessions. |
 | C. Gameplay | Client input gate, tracked button releases and focus-loss handling; standalone position, door and story synchronization checks. | Verify keyboard/controller, Alt+Tab and restored focus, doors, combat, pause and restart with real peers. |
 | D. Campaign | Client RoomFlow path and guarded paired room-state writes; mocked accepted/skipped transitions and diagnostic stage logging. | Establish campaign readiness and finish an ordinary level on all peers. Historical crash cause unproven; use supported native flow only, not guessed engine calls or fabricated global state. |
