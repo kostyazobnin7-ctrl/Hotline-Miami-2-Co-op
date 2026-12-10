@@ -606,13 +606,14 @@ void render_overlay() {
                                                "SLOT P%u %s", i + 1, i == 0 ? "[HOST]" : "");
                             ImGui::Text("%s", p.nick.c_str());
 
-                            uint8_t sk_id = (p.player_id == sess.local_player_id())
-                                                ? get_selected_skin()
-                                                : ((p.has_state && p.last_state.sprite_id < 4)
-                                                       ? static_cast<uint8_t>(p.last_state.sprite_id)
-                                                       : static_cast<uint8_t>(i % 4));
-                            const auto* sk = game::get_character_skin(sk_id);
-                            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "Mask: %s", sk ? sk->name.c_str() : "Default");
+                            // Gameplay snapshots are not an authoritative lobby selection.
+                            const bool is_local = p.player_id == sess.local_player_id();
+                            const auto* sk = is_local ? game::get_character_skin(get_selected_skin()) : nullptr;
+                            if (is_local) {
+                                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "Local mask: %s", sk ? sk->name.c_str() : "Default");
+                            } else {
+                                ImGui::TextDisabled("Mask choice not synced");
+                            }
 
                             ImVec2 cpos = ImGui::GetCursorScreenPos();
                             float cx = cpos.x + card_w * 0.45f;
