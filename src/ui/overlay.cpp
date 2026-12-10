@@ -53,6 +53,32 @@ UINT WINAPI hook_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDa
 char g_nick_buf[24] = "Player";
 char g_ip_buf[64] = "127.0.0.1";
 int  g_port = DEFAULT_PORT;
+const char* g_setup_error = nullptr;
+
+bool try_start_session(net::NetSession& session, bool host, uint32_t exe_crc) {
+    g_setup_error = nullptr;
+    if (g_port < 1024 || g_port > 65527) {
+        g_setup_error = "Choose a UDP port from 1024 to 65527 (the client needs eight fallback ports).";
+        return false;
+    }
+    const auto port = static_cast<uint16_t>(g_port);
+    if (host) {
+        if (session.start_host(port, g_nick_buf, exe_crc)) return true;
+        g_setup_error = "Could not open the host UDP port. Check the port or choose another.";
+    } else {
+        if (session.start_client(g_ip_buf, port, g_nick_buf, exe_crc)) return true;
+        g_setup_error = "Could not start the client. Check the host IPv4 address and local UDP ports.";
+    }
+    return false;
+}
+
+void show_setup_error() {
+    if (g_setup_error) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+        ImGui::TextWrapped("%s", g_setup_error);
+        ImGui::PopStyleColor();
+    }
+}
 
 UINT g_refresh_input_message = 0;
 InputGate g_raw_keys, g_window_keys, g_mouse_buttons, g_window_mouse_buttons;
@@ -486,12 +512,12 @@ void render_overlay() {
 
                     ImGui::SetCursorPosX(cx);
                     if (ImGui::Button("HOST GAME", ImVec2(bw, bh))) {
-                        sess.start_host(static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
-                        g_coop_screen = CoopScreen::Lobby;
+                        if (try_start_session(sess, true, exe.crc32)) g_coop_screen = CoopScreen::Lobby;
                     }
                     ImGui::Spacing();
                     ImGui::SetCursorPosX(cx);
                     if (ImGui::Button("JOIN GAME", ImVec2(bw, bh))) {
+                        g_setup_error = nullptr;
                         g_coop_screen = CoopScreen::Join;
                     }
                     ImGui::Spacing();
@@ -510,6 +536,7 @@ void render_overlay() {
                         g_coop_screen = CoopScreen::Closed;
                     }
                     ImGui::SetWindowFontScale(1.0f);
+                    show_setup_error();
                 } else if (g_coop_screen == CoopScreen::Join) {
                     ImGui::SetWindowFontScale(1.3f);
                     ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f), "JOIN CO-OP SESSION");
@@ -518,15 +545,14 @@ void render_overlay() {
                     ImGui::InputText("Nickname", g_nick_buf, sizeof(g_nick_buf));
                     ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
                     ImGui::InputInt("Port", &g_port);
-                    if (g_port < 1024) g_port = 1024;
-                    if (g_port > 65535) g_port = 65535;
                     ImGui::PopItemWidth();
                     ImGui::Spacing();
 
                     if (sess.role() == net::Role::None) {
                         if (ImGui::Button("CONNECT TO HOST", ImVec2(240, 44))) {
-                            sess.start_client(g_ip_buf, static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                            try_start_session(sess, false, exe.crc32);
                         }
+                        show_setup_error();
                     } else if (sess.state() == net::ConnectionState::Connecting) {
                         ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Connecting to %s:%d ...", g_ip_buf, g_port);
                         if (ImGui::Button("CANCEL", ImVec2(180, 40))) {
@@ -672,12 +698,10 @@ void render_overlay() {
                     ImGui::PushItemWidth(320.0f);
                     ImGui::InputText("Player Nickname", g_nick_buf, sizeof(g_nick_buf));
                     ImGui::InputInt("UDP Port", &g_port);
-                    if (g_port < 1024) g_port = 1024;
-                    if (g_port > 65535) g_port = 65535;
                     ImGui::PopItemWidth();
                     ImGui::Spacing();
                     ImGui::Text("EXE CRC32: 0x%08X", exe.crc32);
-                    ImGui::Text("Isolated Save Profile: %s", persist::get_coop_save_path().c_str());
+                    ImGui::Text("Co-op save (shared within this Windows profile): %s", persist::get_coop_save_path().c_str());
                     ImGui::Spacing();
                     if (ImGui::Button("BACK", ImVec2(180, 40))) {
                         g_coop_screen = CoopScreen::Main;
@@ -733,16 +757,15 @@ void render_overlay() {
                 ImGui::InputText("Nick", g_nick_buf, sizeof(g_nick_buf));
                 ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
                 ImGui::InputInt("Port", &g_port);
-                if (g_port < 1024) g_port = 1024;
-                if (g_port > 65535) g_port = 65535;
 
                 if (ImGui::Button("Host Game", ImVec2(150, 0))) {
-                    sess.start_host(static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                    try_start_session(sess, true, exe.crc32);
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Join Game", ImVec2(150, 0))) {
-                    sess.start_client(g_ip_buf, static_cast<uint16_t>(g_port), g_nick_buf, exe.crc32);
+                    try_start_session(sess, false, exe.crc32);
                 }
+                show_setup_error();
             } else {
                 const char* st_str = "Disconnected";
                 switch (sess.state()) {
