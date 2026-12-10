@@ -1,14 +1,14 @@
 # HM2 Co-op 1.1 roadmap
 
-Status at `29f23f2`: development, not release-ready. The order below is a release gate, not a claim that the stages passed. Historical milestones remain in [docs/ROADMAP.md](docs/ROADMAP.md).
+Development, not release-ready. The order below is a release gate, not a claim that the stages passed. Historical milestones remain in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 | Stage | Implemented or documented | Remaining evidence |
 | --- | --- | --- |
-| A. Campaign startup and room transitions | Client RoomFlow path and guarded paired room-state writes; mocked checks for accepted/skipped override; diagnostic stage logging. | No fresh paired native/Co-op traces establish campaign readiness or the cause of the historical startup crash. Transition through supported native flow only; no guessed engine calls or fabricated global state. |
-| B. Input | Client capture gate, tracked key/button release and focus-loss handling. Standalone input-gate checks exist. | Verify keyboard/controller, menu capture, Alt+Tab, disconnect, and regain focus in both real clients. |
-| C. Synchronization | Standalone loopback covers position and normal lobby/room/door/story messages; earlier project notes record additional in-game milestones. | Prove two real game processes enter and complete the same ordinary campaign level; check doors, combat, pause/restart and sequencing. |
-| D. Characters and presentation | Existing overlay, character picker and sprite rendering. | Validate Jacket and Martin as distinct selectable/rendered characters before marking complete; verify all peers see the same choice. |
-| E. Persistence and isolated deployment | Separate mod progress filename; staging tools report save-routing and Steam/launch blockers. | Verify distinct actual Windows Documents/AppData/Steam userdata and independently entitled Steam copies. Protect originals and test a save round-trip and resume from disposable slots only. A separate EXE directory does not isolate saves or Steam Cloud. |
+| A. UI | Overlay, character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). | Verify menu behavior in the game and Jacket/Martin as distinct selectable, rendered characters on all peers. |
+| B. Lobby/network | Standalone loopback covers normal connection, lobby messages and state exchange; a bind failure no longer takes the host to the lobby (`fd2b52e`). | Verify real lobby Ready/Start, 2/3/4 slots, and ordinary disconnect/rejoin using legitimate Steam sessions. |
+| C. Gameplay | Client input gate, tracked button releases and focus-loss handling; standalone position, door and story synchronization checks. | Verify keyboard/controller, Alt+Tab and restored focus, doors, combat, pause and restart with real peers. |
+| D. Campaign | Client RoomFlow path and guarded paired room-state writes; mocked accepted/skipped transitions and diagnostic stage logging. | Establish campaign readiness and finish an ordinary level on all peers. Historical crash cause unproven; use supported native flow only, not guessed engine calls or fabricated global state. |
+| E. Settings | Validated port range and a warning that mod saves are shared within one Windows identity (`fd2b52e`); staging reports save-routing and Steam blockers. | Verify distinct Windows Documents/AppData/Steam userdata and independently entitled Steam copies. Test save round-trip/resume only with disposable slots. Separate EXE directories do not isolate saves or Steam Cloud. |
 | F. Regression and release | Win32 builds, standalone CTest targets (`room_step_contract`, `input_gate`, `network`), and historical diagnostics/reports. | Complete the live matrix below, record evidence, then build and hash release artifacts. Workshop and custom maps are outside this release gate. |
 
 ## Live campaign acceptance
