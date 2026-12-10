@@ -10,6 +10,7 @@
 - Removed the inactive level selector. The lobby now requires at least one remote player and all occupied remote slots Ready before start; readiness is not campaign verification (`bc38200`). Win32 build and two standalone tests passed; real game not tested.
 - The lobby no longer guesses remote character choices; the local picker is unchanged. The lobby protocol does not carry the selected character, so remote choice synchronization remains pending (`b5b7c6b`). Win32 Release and two existing standalone tests passed; real game not tested.
 - The local picker now distinguishes Auto from explicit choice and can reset to Auto (`0e637f1`). No wire changes; remote synchronization is still pending. Win32 Release and two existing standalone tests passed; real game not tested.
+- Lobby protocol v2 now synchronizes actual mask choices (`a3e23bc`). Win32 Release and three standalone tests passed (`lobby_mask`, `input_gate`, `room_step_contract`). Loopback covers choice changes, Ready preservation, graceful reconnect, and Auto reset. Update all peers: v1/v2 are incompatible by design; mixed builds, abrupt reconnect, delayed updates, and the real game were not tested.
 
 ## 1.0.0 (Public Friends Release — Milestones 1–14)
 

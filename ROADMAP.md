@@ -4,7 +4,7 @@ Development, not release-ready. The order below is a release gate, not a claim t
 
 | Stage | Implemented or documented | Remaining evidence |
 | --- | --- | --- |
-| A. UI | Overlay, local character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). Remote lobby slots no longer guess character choice (`b5b7c6b`). The local picker distinguishes Auto from an explicit choice and can reset to Auto (`0e637f1`). | Add a selected-character field to the lobby protocol for actual remote synchronization. Verify menu behavior and Jacket/Martin as distinct selectable, rendered characters in game. |
+| A. UI | Overlay, local character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). Auto/manual choice and reset are distinct (`0e637f1`). Lobby protocol v2 carries actual mask choice (`a3e23bc`). | Verify menu behavior and Jacket/Martin as distinct selectable, rendered characters in game. |
 | B. Lobby/network | Standalone loopback covers normal connection, lobby messages and state exchange; a bind failure no longer takes the host to the lobby (`fd2b52e`). | Verify real lobby Ready/Start, 2/3/4 slots, and ordinary disconnect/rejoin using legitimate Steam sessions. |
 | C. Gameplay | Client input gate, tracked button releases and focus-loss handling; standalone position, door and story synchronization checks. | Verify keyboard/controller, Alt+Tab and restored focus, doors, combat, pause and restart with real peers. |
 | D. Campaign | Client RoomFlow path and guarded paired room-state writes; mocked accepted/skipped transitions and diagnostic stage logging. | Establish campaign readiness and finish an ordinary level on all peers. Historical crash cause unproven; use supported native flow only, not guessed engine calls or fabricated global state. |
@@ -13,7 +13,7 @@ Development, not release-ready. The order below is a release gate, not a claim t
 
 ## Live campaign acceptance
 
-Remote character synchronization remains deferred: the wire format is unchanged and mixed builds have not been tested together. Any future transport must prevent stale updates from an old session being applied after reconnect, including when a peer reuses its endpoint.
+Lobby mask sync uses protocol v2; update every peer, since v1 and v2 are not compatible by design. The standalone test covered choice propagation, Ready preservation, graceful disconnect/reconnect, and Auto reset. Abrupt reconnect, delayed updates, mixed builds and real game behavior were not tested. The new connection and ordering checks for masks and lobby snapshots do not cover every control packet.
 
 Lobby update `bc38200`: a host can start only with at least one remote player and all occupied remote slots Ready. The inactive level selector was removed. Ready is a lobby condition, not proof of local campaign initialization. Win32 build and two standalone tests passed; the game UI and campaign were not tested.
 
