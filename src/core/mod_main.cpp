@@ -698,6 +698,8 @@ void initialize_mod() {
     diag::Logger::instance().init(dir + "\\coop.log");
     diag::install_crash_handler(dir + "\\coop_crash_log.txt");
 
+    persist::configure_instance_saves_from_command_line();
+
     // Install DX9 hooks immediately before slow file hashing so we catch Direct3DCreate9
     install_dx9_hooks();
 

@@ -5,7 +5,11 @@
 
 namespace hm2coop::persist {
 
-// Returns path to HM2 save directory (Documents\My Games\HotlineMiami2) or empty if unavailable.
+// Configure before the first persistence call. Invalid opt-in disables mod persistence.
+bool configure_instance_saves(const wchar_t* exe_path);
+void configure_instance_saves_from_command_line();
+
+// Returns the configured mod data root (legacy Documents by default), or empty.
 std::string get_save_directory();
 
 // Creates a backup copy of local save files under <save_dir>/coop_backups/

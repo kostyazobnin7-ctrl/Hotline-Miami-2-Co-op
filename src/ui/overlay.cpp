@@ -732,7 +732,7 @@ void render_overlay() {
                     ImGui::PopItemWidth();
                     ImGui::Spacing();
                     ImGui::Text("EXE CRC32: 0x%08X", exe.crc32);
-                    ImGui::Text("Co-op save (shared within this Windows profile): %s", persist::get_coop_save_path().c_str());
+                    ImGui::Text("Mod save path (not vanilla or Steam Cloud): %s", persist::get_coop_save_path().c_str());
                     ImGui::Spacing();
                     if (ImGui::Button("BACK", ImVec2(180, 40))) {
                         g_coop_screen = CoopScreen::Main;
