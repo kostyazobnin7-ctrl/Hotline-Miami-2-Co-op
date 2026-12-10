@@ -582,13 +582,22 @@ bool install_dx9_hooks() {
     return true;
 }
 
+static constexpr bool can_receive_host_room_actions(int32_t room) {
+    return room >= 0 && room != 386 && room != 265;
+}
+
+static_assert(!can_receive_host_room_actions(-1) && !can_receive_host_room_actions(386)
+              && !can_receive_host_room_actions(265) && can_receive_host_room_actions(0));
+
 void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_force_restart) {
     if (g_net_session.role() != net::Role::Client ||
         g_net_session.state() != net::ConnectionState::Connected) {
         return;
     }
-    if (cur_room == 386 || cur_room == 265) {
-        return; // Let intro splash finish before applying RoomFlow
+    // Keep host actions pending if the engine has not reported a room yet.
+    // Room 0 is the main menu, not an unknown room.
+    if (!can_receive_host_room_actions(cur_room)) {
+        return;
     }
     net::StoryEventPayload ev{};
     if (g_net_session.consume_pending_story_event(ev)) {
