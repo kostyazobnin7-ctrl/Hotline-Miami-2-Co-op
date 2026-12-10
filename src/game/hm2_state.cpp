@@ -248,6 +248,7 @@ static uint8_t __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
     int32_t pre_global = -1;
     if (g_exe_base) safe_read(g_exe_base + RVA_GLOBAL_ROOM_ID, pre_global);
 
+    int32_t applied_override = -1;
     if (g_pre_step_cb) {
         int32_t override_room = -1;
         bool force_restart = false;
@@ -259,6 +260,11 @@ static uint8_t __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
             // Do not partially update the engine's room state.
             if (is_writable(global_room, sizeof(*global_room)) &&
                 is_writable(pending_ptr, sizeof(*pending_ptr))) {
+                HM2_LOG_INFO("ROOM_TRACE", "override before engine step current=" + std::to_string(pre_room) +
+                             " global=" + std::to_string(pre_global) + " pending=" + std::to_string(pre_pending) +
+                             " target=" + std::to_string(override_room) +
+                             " restart=" + std::to_string(force_restart));
+                applied_override = override_room;
                 *global_room = override_room;
                 *pending_ptr = override_room;
                 pre_pending = override_room;
@@ -273,6 +279,10 @@ static uint8_t __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
     uintptr_t new_room_ptr = 0;
     safe_read(rm_addr + 0x2E0, new_room_ptr);
     int32_t new_room = read_rm_room_id(rm_addr);
+    if (applied_override >= 0) {
+        HM2_LOG_INFO("ROOM_TRACE", "engine step returned target=" + std::to_string(applied_override) +
+                     " current=" + std::to_string(new_room));
+    }
     bool transitioned = (new_room != pre_room) || (new_room_ptr != prev_room_ptr) ||
                         (pre_pending != -1) || (pre_global != pre_room && pre_global >= 0);
     if (g_post_step_cb) {
