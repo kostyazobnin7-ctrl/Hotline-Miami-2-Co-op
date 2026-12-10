@@ -13,6 +13,8 @@ Development, not release-ready. The order below is a release gate, not a claim t
 
 ## Live campaign acceptance
 
+Lobby update `bc38200`: a host can start only with at least one remote player and all occupied remote slots Ready. The inactive level selector was removed. Ready is a lobby condition, not proof of local campaign initialization. Win32 build and two standalone tests passed; the game UI and campaign were not tested.
+
 Use the same build and game version on all peers. Before any run, verify legitimate Steam access and distinct test save/Cloud scopes on each machine; inventory and hash protected saves before and after without overwriting them. Record the timestamp, build, number of players, observed results and sanitized log references. Stop on launch conflicts, unverified save scope, or unexpected protected-save change. No DRM workarounds.
 
 | Players | Required real-game checks | Status |
@@ -20,5 +22,7 @@ Use the same build and game version on all peers. Before any run, verify legitim
 | 2 | Native startup from menu, both peers enter, play and finish one unmodified campaign level; verify doors/combat, focus changes, pause/restart, and test-slot resume. | Not verified |
 | 3 | Repeat the 2-player gate with an additional peer; verify each peer's input, character and room progression; check ordinary disconnect/rejoin. | Not verified |
 | 4 | Repeat with all four slots; verify start/ready, character and progression on all four, and finish the same level. | Not verified |
+
+The one-level matrix is the initial live smoke test, not full campaign acceptance. Before release, run a multi-level campaign covering chapter transitions and the finale through completion, with cutscene play/skip behavior and a quit/relaunch/resume checkpoint verified from disposable saves on all peers. Record progression agreement and preserve personal saves throughout. This gate has not been run.
 
 A responsive Steam game window is only a launch smoke check. Passing standalone tests does not establish that in-game lobby UI, native campaign initialization, combat, or a full level work. A second isolated, legitimately entitled Windows test environment is not yet verified.

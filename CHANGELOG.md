@@ -7,6 +7,7 @@
 - Added guarded dual-instance staging and reporting for save routing and launch blockers (`983d7c9`, `a25c135`). Staging is not evidence that Steam supports a second local instance or that separate executable folders isolate saves.
 - Host now stays out of the lobby on a bind failure; both Host and Join show startup failures. The port range is restricted to 1024–65527 so all eight client fallback ports fit, and Settings warns that co-op progress is shared within a Windows identity (`fd2b52e`). Compiled; existing standalone input-gate test passed. Real in-game UI behavior was not verified.
 - Standalone input, room-step and networking tests do not qualify as live 2/3/4-player campaign acceptance. No 1.1 release is claimed; see [ROADMAP.md](ROADMAP.md) for gates and remaining work.
+- Removed the inactive level selector. The lobby now requires at least one remote player and all occupied remote slots Ready before start; readiness is not campaign verification (`bc38200`). Win32 build and two standalone tests passed; real game not tested.
 
 ## 1.0.0 (Public Friends Release — Milestones 1–14)
 
