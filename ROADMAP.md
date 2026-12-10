@@ -13,7 +13,7 @@ Development, not release-ready. The order below is a release gate, not a claim t
 
 ## Live campaign acceptance
 
-Lobby mask sync uses protocol v2; update every peer, since v1 and v2 are not compatible by design. The standalone test covered choice propagation, Ready preservation, graceful disconnect/reconnect, and Auto reset. Abrupt reconnect, delayed updates, mixed builds and real game behavior were not tested. The new connection and ordering checks for masks and lobby snapshots do not cover every control packet.
+Lobby mask sync uses protocol v2; update every peer, since v1 and v2 are not compatible by design. Standalone loopback covers choice propagation, Ready preservation, graceful reconnect, Auto reset, and simulated silence with logical time followed by manual reconnect on the same local UDP port (`3c3a1df`). The timeout case verifies an empty old slot and a fresh mask and Ready state. Real process termination, delayed updates, mixed builds and game behavior were not tested. The connection and ordering checks for masks and lobby snapshots do not cover every control packet.
 
 Lobby update `bc38200`: a host can start only with at least one remote player and all occupied remote slots Ready. The inactive level selector was removed. Ready is a lobby condition, not proof of local campaign initialization. Win32 build and two standalone tests passed; the game UI and campaign were not tested.
 
