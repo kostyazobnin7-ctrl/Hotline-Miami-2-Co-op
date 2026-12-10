@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 development (unreleased)
+
+- Preserved the original room-step return contract and guarded both room-state writes before applying a transition; added standalone coverage for accepted and skipped overrides (`0ff52dd`, `94e08a7`).
+- Added diagnostics around applied client room transitions (`29f23f2`). This is observability, not a confirmed campaign-start fix.
+- Added guarded dual-instance staging and reporting for save routing and launch blockers (`983d7c9`, `a25c135`). Staging is not evidence that Steam supports a second local instance or that separate executable folders isolate saves.
+- Standalone input, room-step and networking tests do not qualify as live 2/3/4-player campaign acceptance. No 1.1 release is claimed; see [ROADMAP.md](ROADMAP.md) for gates and remaining work.
+
 ## 1.0.0 (Public Friends Release — Milestones 1–14)
 
 ### Добавлено (Milestone 14)
