@@ -4,7 +4,7 @@ Development, not release-ready. The order below is a release gate, not a claim t
 
 | Stage | Implemented or documented | Remaining evidence |
 | --- | --- | --- |
-| A. UI | Overlay, local character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). Remote lobby slots no longer guess character choice (`b5b7c6b`). | Add a selected-character field to the lobby protocol for actual remote synchronization. Verify menu behavior and Jacket/Martin as distinct selectable, rendered characters in game. |
+| A. UI | Overlay, local character picker and sprite rendering; Host/Join report startup failures (`fd2b52e`). Remote lobby slots no longer guess character choice (`b5b7c6b`). The local picker distinguishes Auto from an explicit choice and can reset to Auto (`0e637f1`). | Add a selected-character field to the lobby protocol for actual remote synchronization. Verify menu behavior and Jacket/Martin as distinct selectable, rendered characters in game. |
 | B. Lobby/network | Standalone loopback covers normal connection, lobby messages and state exchange; a bind failure no longer takes the host to the lobby (`fd2b52e`). | Verify real lobby Ready/Start, 2/3/4 slots, and ordinary disconnect/rejoin using legitimate Steam sessions. |
 | C. Gameplay | Client input gate, tracked button releases and focus-loss handling; standalone position, door and story synchronization checks. | Verify keyboard/controller, Alt+Tab and restored focus, doors, combat, pause and restart with real peers. |
 | D. Campaign | Client RoomFlow path and guarded paired room-state writes; mocked accepted/skipped transitions and diagnostic stage logging. | Establish campaign readiness and finish an ordinary level on all peers. Historical crash cause unproven; use supported native flow only, not guessed engine calls or fabricated global state. |
@@ -12,6 +12,8 @@ Development, not release-ready. The order below is a release gate, not a claim t
 | F. Regression and release | Win32 builds, standalone CTest targets (`room_step_contract`, `input_gate`, `network`), and historical diagnostics/reports. | Complete the live matrix below, record evidence, then build and hash release artifacts. Workshop and custom maps are outside this release gate. |
 
 ## Live campaign acceptance
+
+Remote character synchronization remains deferred: the wire format is unchanged and mixed builds have not been tested together. Any future transport must prevent stale updates from an old session being applied after reconnect, including when a peer reuses its endpoint.
 
 Lobby update `bc38200`: a host can start only with at least one remote player and all occupied remote slots Ready. The inactive level selector was removed. Ready is a lobby condition, not proof of local campaign initialization. Win32 build and two standalone tests passed; the game UI and campaign were not tested.
 
