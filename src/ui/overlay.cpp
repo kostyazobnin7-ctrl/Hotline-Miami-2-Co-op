@@ -29,7 +29,6 @@ bool g_initialized = false;
 bool g_menu_open = false; // F8 toggles developer diagnostic overlay
 std::atomic<CoopScreen> g_coop_screen{CoopScreen::Closed};
 int  g_selected_skin = -1; // -1 = auto by player_id % 4
-int  g_selected_level_idx = 0; // 0: Campaign (Continue), 1: Tutorial (rm 2), 2: Saved Room
 
 using fn_GetRawInputData = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
 fn_GetRawInputData p_orig_get_raw_input = nullptr;
@@ -70,6 +69,20 @@ bool try_start_session(net::NetSession& session, bool host, uint32_t exe_crc) {
         g_setup_error = "Could not start the client. Check the host IPv4 address and local UDP ports.";
     }
     return false;
+}
+
+const char* lobby_start_blocker(const net::NetSession& session) {
+    if (session.role() != net::Role::Host ||
+        session.state() != net::ConnectionState::Connected) return "Host lobby is not connected.";
+    if (session.session_started()) return "Session already started.";
+    bool has_client = false;
+    for (size_t i = 1; i < session.peers().size(); ++i) {
+        const auto& peer = session.peers()[i];
+        if (!peer.occupied) continue;
+        has_client = true;
+        if (!peer.ready) return "Waiting for all connected players to mark Ready.";
+    }
+    return has_client ? nullptr : "Waiting for a client to join.";
 }
 
 void show_setup_error() {
@@ -623,18 +636,19 @@ void render_overlay() {
 
                     ImGui::Spacing();
                     if (sess.role() == net::Role::Host) {
-                        const char* levels[] = {"Campaign (Continue)", "Tutorial / Midnight Animal (rm 2)", "Saved Co-op Room"};
-                        ImGui::PushItemWidth(300.0f);
-                        ImGui::Combo("Level", &g_selected_level_idx, levels, 3);
-                        ImGui::PopItemWidth();
-                        ImGui::SameLine();
-                        if (ImGui::Button("START SESSION", ImVec2(200, 40))) {
+                        const char* blocker = lobby_start_blocker(sess);
+                        ImGui::TextUnformatted(blocker ? blocker : "Lobby ready (campaign loading is not verified).");
+                        ImGui::BeginDisabled(blocker != nullptr);
+                        if (ImGui::Button(core::is_in_main_menu() ? "CONTINUE CAMPAIGN" : "START IN CURRENT ROOM", ImVec2(235, 40))) {
                             sess.start_session(static_cast<uint32_t>(gsnap.valid ? gsnap.room_id : 0));
-                            g_coop_screen = CoopScreen::Closed;
-                            if (core::is_in_main_menu()) {
-                                core::trigger_campaign_continue();
+                            if (sess.session_started()) {
+                                g_coop_screen = CoopScreen::Closed;
+                                if (core::is_in_main_menu()) {
+                                    core::trigger_campaign_continue();
+                                }
                             }
                         }
+                        ImGui::EndDisabled();
                         ImGui::SameLine();
                     } else {
                         bool lr = (sess.local_player_id() < MAX_PLAYERS) && sess.peers()[sess.local_player_id()].ready;
@@ -799,9 +813,13 @@ void render_overlay() {
                     }
                     if (sess.role() == net::Role::Host && !sess.session_started()) {
                         ImGui::SameLine();
-                        if (ImGui::Button("Start Session", ImVec2(130, 0))) {
+                        const char* blocker = lobby_start_blocker(sess);
+                        ImGui::BeginDisabled(blocker != nullptr);
+                        if (ImGui::Button("Start Session (network only)", ImVec2(220, 0))) {
                             sess.start_session(static_cast<uint32_t>(gsnap.valid ? gsnap.room_id : 0));
                         }
+                        ImGui::EndDisabled();
+                        if (blocker && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", blocker);
                     }
                     ImGui::SameLine();
                 }
