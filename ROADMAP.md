@@ -25,6 +25,8 @@ The v2 lobby snapshot uses its former 16-bit reserved field (0 = default, 1 = ma
 
 For every occupied slot, collect a fresh observation for that session, attempt and occupant: a verified settled non-menu context, valid room and local player, and independent native initialization evidence for the same nonempty opaque key (exact equality, never a room mapping). Unknown transition state stays unknown; the default pending value alone is not evidence. The standalone `chapter_evidence` test supplies synthetic observations only. It neither launches nor overrides a chapter, sends packets, reads saves, nor proves gameplay synchronization.
 
+See the [local chapter observation contract](docs/HM2_CHAPTER_ENTRY_EVIDENCE.md#наблюдения) for source limits, per-attempt checks and synthetic replay. No native chapter source has been verified.
+
 ## Live campaign acceptance
 
 Lobby mask sync uses protocol v2; update every peer, since v1 and v2 are not compatible by design. Standalone loopback covers choice propagation, Ready preservation, graceful reconnect, Auto reset, and simulated silence with logical time followed by manual reconnect on the same local UDP port (`3c3a1df`). The timeout case verifies an empty old slot and a fresh mask and Ready state. Real process termination, delayed updates, mixed builds and game behavior were not tested. The connection and ordering checks for masks and lobby snapshots do not cover every control packet.
