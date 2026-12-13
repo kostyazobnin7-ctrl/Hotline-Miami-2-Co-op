@@ -128,3 +128,15 @@ set_target_properties(hm2_two_process_loss_worker hm2_two_process_loss_harness P
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/two_process_loss")
 add_test(NAME two_process_net_loss COMMAND hm2_two_process_loss_harness "$<TARGET_FILE:hm2_two_process_loss_worker>")
 set_tests_properties(two_process_net_loss PROPERTIES TIMEOUT 60)
+
+# Separate four-peer run. Only the ordinary production network library is linked.
+add_executable(hm2_four_process_worker tests/four_process_net_peer.cpp)
+target_link_libraries(hm2_four_process_worker PRIVATE hm2_net)
+add_executable(hm2_four_process_net_harness tests/four_process_net_harness.cpp)
+target_compile_definitions(hm2_four_process_net_harness PRIVATE _WIN32_WINNT=0x0A00)
+target_link_libraries(hm2_four_process_net_harness PRIVATE ws2_32)
+add_dependencies(hm2_four_process_net_harness hm2_four_process_worker)
+set_target_properties(hm2_four_process_worker hm2_four_process_net_harness PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/four_process")
+add_test(NAME four_process_net COMMAND hm2_four_process_net_harness "$<TARGET_FILE:hm2_four_process_worker>")
+set_tests_properties(four_process_net PROPERTIES TIMEOUT 60)
