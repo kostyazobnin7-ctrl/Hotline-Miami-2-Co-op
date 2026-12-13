@@ -17,6 +17,14 @@ The host now chooses **Continue / current room** (the legacy default) or **Pick 
 
 The v2 lobby snapshot uses its former 16-bit reserved field (0 = default, 1 = manual). Ready stays one byte (0 = unready, 1 = default, 3 = manual). The host ignores Ready for a different plan; it has no revision or session tag to distinguish an old Ready for the same plan. Legacy v2 peers use the default mode; they cannot display or ready for manual mode. Update all peers. The standalone `level_select` test covers the menu decision model and local UDP exchange, not in-game chapter loading.
 
+### Chapter entry: evidence required, not yet available
+
+`src/ui/overlay.cpp` hands the manual plan back to HM2. `trigger_campaign_continue` in `src/core/mod_main.cpp` only presses Enter; F8 starts the network session only. Neither `StartPayload.room_id` nor the current `GameSnapshot` identifies an initialized chapter. A local player, a closed menu and matching room numbers do not prove entry.
+
+`include/game/chapter_evidence.hpp` is an offline contract with **no production adapter**. A future supported source must supply a verified host chapter key, an active session and fresh selection attempt, and an immutable roster of 2-4 distinct connection tokens including the host. A retry or roster change invalidates the attempt; rejoining creates a fresh connection token. These are requirements, not existing wire fields.
+
+For every occupied slot, collect a fresh observation for that session, attempt and occupant: a verified settled non-menu context, valid room and local player, and independent native initialization evidence for the same nonempty opaque key (exact equality, never a room mapping). Unknown transition state stays unknown; the default pending value alone is not evidence. The standalone `chapter_evidence` test supplies synthetic observations only. It neither launches nor overrides a chapter, sends packets, reads saves, nor proves gameplay synchronization.
+
 ## Live campaign acceptance
 
 Lobby mask sync uses protocol v2; update every peer, since v1 and v2 are not compatible by design. Standalone loopback covers choice propagation, Ready preservation, graceful reconnect, Auto reset, and simulated silence with logical time followed by manual reconnect on the same local UDP port (`3c3a1df`). The timeout case verifies an empty old slot and a fresh mask and Ready state. Real process termination, delayed updates, mixed builds and game behavior were not tested. The connection and ordering checks for masks and lobby snapshots do not cover every control packet.
