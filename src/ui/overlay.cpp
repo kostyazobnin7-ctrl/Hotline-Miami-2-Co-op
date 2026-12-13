@@ -11,6 +11,7 @@
 #include "imgui_impl_dx9.h"
 #include "MinHook.h"
 #include "ui/input_gate.hpp"
+#include "ui/level_select.hpp"
 #include <atomic>
 
 #include <d3d9.h>
@@ -80,6 +81,40 @@ const char* lobby_start_blocker(const net::NetSession& session) {
         case net::LobbyStartStatus::HostUnavailable: return "Host lobby is not connected.";
     }
     return "Lobby unavailable.";
+}
+
+void draw_level_select(net::NetSession& session, bool in_main_menu) {
+    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.8f, 1.0f), "LEVEL SELECT");
+    ImGui::SameLine();
+    if (!session.has_level_plan()) {
+        ImGui::TextDisabled("Waiting for host...");
+        return;
+    }
+    const auto plan = session.level_plan();
+    if (session.role() == net::Role::Host) {
+        const bool locked = !session.can_change_level_plan();
+        ImGui::BeginDisabled(locked);
+        ImGui::SetNextItemWidth(290.0f);
+        if (ImGui::BeginCombo("##level_plan", level_plan_label(plan))) {
+            for (const auto& option : level_options) {
+                const bool selected = option.plan == plan;
+                ImGui::BeginDisabled(option.plan == net::LevelPlan::NativeMenu && !in_main_menu);
+                if (ImGui::Selectable(option.label, selected)) session.set_level_plan(option.plan);
+                if (selected) ImGui::SetItemDefaultFocus();
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (locked) {
+            ImGui::SameLine();
+            ImGui::TextDisabled(session.session_started() ? "Session active" : "Locked while players are Ready");
+        }
+    } else {
+        ImGui::Text("Host: %s", level_plan_label(plan));
+    }
+    if (session.level_plan() == net::LevelPlan::NativeMenu)
+        ImGui::TextWrapped("After Start the host chooses in HM2. No automatic chapter launch. Update all players.");
 }
 
 void show_setup_error() {
@@ -595,6 +630,8 @@ void render_overlay() {
                     ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f),
                                        "FOUR-PLAYER LOBBY  |  PORT: %u  |  PLAYERS: %d / 4",
                                        sess.local_port(), sess.connected_peer_count());
+                    const bool in_main_menu = core::is_in_main_menu();
+                    draw_level_select(sess, in_main_menu);
                     ImGui::Spacing();
 
                     float card_w = (win_sz.x - 70.0f) * 0.25f;
@@ -642,15 +679,23 @@ void render_overlay() {
 
                     ImGui::Spacing();
                     if (sess.role() == net::Role::Host) {
+                        const auto action = level_action(sess.level_plan(), in_main_menu);
                         const char* blocker = lobby_start_blocker(sess);
+                        if (action == LevelAction::Unavailable) blocker = "Return to the HM2 main menu to choose a level.";
                         ImGui::TextUnformatted(blocker ? blocker : "Lobby ready (campaign loading is not verified).");
+                        const char* start_label = action == LevelAction::ContinueCampaign ? "CONTINUE CAMPAIGN" :
+                            (action == LevelAction::CurrentRoom ? "START IN CURRENT ROOM" : "START + PICK IN HM2");
                         ImGui::BeginDisabled(blocker != nullptr);
-                        if (ImGui::Button(core::is_in_main_menu() ? "CONTINUE CAMPAIGN" : "START IN CURRENT ROOM", ImVec2(235, 40))) {
+                        if (ImGui::Button(start_label, ImVec2(235, 40))) {
                             sess.start_session(static_cast<uint32_t>(gsnap.valid ? gsnap.room_id : 0));
                             if (sess.session_started()) {
                                 g_coop_screen = CoopScreen::Closed;
-                                if (core::is_in_main_menu()) {
+                                if (action == LevelAction::ContinueCampaign) {
                                     core::trigger_campaign_continue();
+                                } else if (action == LevelAction::ManualMenu) {
+                                    // Leave native navigation to the host. Never force a room ID.
+                                    g_menu_open = false;
+                                    ImGui::GetIO().ClearInputKeys();
                                 }
                             }
                         }
@@ -658,9 +703,11 @@ void render_overlay() {
                         ImGui::SameLine();
                     } else {
                         bool lr = (sess.local_player_id() < MAX_PLAYERS) && sess.peers()[sess.local_player_id()].ready;
+                        ImGui::BeginDisabled(!sess.has_level_plan());
                         if (ImGui::Button(lr ? "SET NOT READY" : "SET READY", ImVec2(180, 40))) {
                             sess.set_local_ready(!lr);
                         }
+                        ImGui::EndDisabled();
                         ImGui::SameLine();
                     }
                     if (ImGui::Button("CHARACTER SELECT", ImVec2(200, 40))) {

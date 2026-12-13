@@ -59,6 +59,13 @@ public:
     void send_local_player_state(const PlayerStatePayload& st);
     void set_local_ready(bool ready);
     void set_local_mask_choice(uint8_t choice);
+    LevelPlan level_plan() const { return level_plan_; }
+    bool has_level_plan() const {
+        return state_ == ConnectionState::Connected &&
+            (role_ == Role::Host || (role_ == Role::Client && last_lobby_seq_ != 0));
+    }
+    bool can_change_level_plan() const;
+    bool set_level_plan(LevelPlan plan);
     LobbyStartStatus lobby_start_status() const;
     void start_session(uint32_t room_id = 0);
     void send_room_flow(const RoomFlowPayload& rf);
@@ -111,6 +118,7 @@ private:
     ConnectionState state_ = ConnectionState::Disconnected;
     RejectReason reject_reason_ = RejectReason::None;
     bool session_started_ = false;
+    LevelPlan level_plan_ = LevelPlan::Continue;
     uint32_t last_lobby_broadcast_ms_ = 0;
 
     uint64_t lobby_generation_ = 0;

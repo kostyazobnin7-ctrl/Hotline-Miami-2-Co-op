@@ -88,6 +88,7 @@ void NetSession::stop() {
     session_started_ = false;
     last_lobby_broadcast_ms_ = 0;
     lobby_generation_ = 0;
+    level_plan_ = LevelPlan::Continue;
     last_lobby_seq_ = 0;
     last_mask_send_ms_ = 0;
     for (auto& p : peers_) {
@@ -417,9 +418,24 @@ void NetSession::set_local_ready(bool ready) {
     if (role_ == Role::Host) {
         broadcast_lobby_state();
     } else if (role_ == Role::Client) {
-        ReadyPayload rp{ready ? 1u : 0u};
+        ReadyPayload rp{};
+        if (ready) rp.ready = ready_code(level_plan_);
         send_raw(host_ep_, MsgType::Ready, &rp, sizeof(rp));
     }
+}
+
+bool NetSession::can_change_level_plan() const {
+    if (role_ != Role::Host || state_ != ConnectionState::Connected || session_started_) return false;
+    for (size_t i = 1; i < peers_.size(); ++i)
+        if (peers_[i].occupied && peers_[i].ready) return false;
+    return true;
+}
+
+bool NetSession::set_level_plan(LevelPlan plan) {
+    if (!valid_level_plan(plan) || plan == level_plan_ || !can_change_level_plan()) return false;
+    level_plan_ = plan;
+    broadcast_lobby_state();
+    return true;
 }
 
 LobbyStartStatus NetSession::lobby_start_status() const {
@@ -457,6 +473,7 @@ void NetSession::broadcast_lobby_state() {
     LobbyStatePayload ls{};
     ls.started = session_started_ ? 1 : 0;
     ls.max_players = MAX_PLAYERS;
+    ls.level_plan = level_plan_;
     for (size_t i = 0; i < MAX_PLAYERS && i < 4; ++i) {
         ls.entries[i].player_id = static_cast<uint8_t>(i);
         ls.entries[i].occupied = peers_[i].occupied ? 1 : 0;
@@ -479,6 +496,8 @@ void NetSession::handle_lobby_state(const Endpoint& src, uint32_t seq, const uin
     std::memcpy(&ls, payload, sizeof(ls));
     if (!lobby_generation_ || ls.lobby_generation != lobby_generation_ ||
         (last_lobby_seq_ && !newest(seq, last_lobby_seq_))) return;
+    if (!valid_level_plan(ls.level_plan)) return;
+    level_plan_ = ls.level_plan;
     last_lobby_seq_ = seq;
     peers_[0].last_recv_ms = now_ms;
     session_started_ = (ls.started != 0);
@@ -533,6 +552,9 @@ void NetSession::handle_ready(const Endpoint& src, const uint8_t* payload, size_
     if (idx <= 0) return;
     ReadyPayload rp{};
     std::memcpy(&rp, payload, sizeof(rp));
+    // A previous plan's Ready may arrive after the host changed the menu choice.
+    // Unready always clears consent, including from earlier v2 clients.
+    if (rp.ready && rp.ready != ready_code(level_plan_)) return;
     peers_[idx].last_recv_ms = now_ms;
     peers_[idx].ready = (rp.ready != 0);
     HM2_LOG_INFO("NET", "Player " + std::to_string(idx) + " ready=" + std::to_string(peers_[idx].ready ? 1 : 0));

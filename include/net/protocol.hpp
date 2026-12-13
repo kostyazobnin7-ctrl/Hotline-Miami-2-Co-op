@@ -41,6 +41,18 @@ enum class RejectReason : uint8_t {
     AlreadyStarted  = 4
 };
 
+// Lobby start mode, not a room or chapter ID. Zero is the original v2 behavior.
+enum class LevelPlan : uint16_t { Continue = 0, NativeMenu = 1 };
+
+constexpr bool valid_level_plan(LevelPlan plan) {
+    return plan == LevelPlan::Continue || plan == LevelPlan::NativeMenu;
+}
+
+// Bit 0 retains legacy Ready. Bit 1 opts into the host's manual-selection plan.
+constexpr uint8_t ready_code(LevelPlan plan) {
+    return plan == LevelPlan::NativeMenu ? 3 : 1;
+}
+
 #pragma pack(push, 1)
 struct PacketHeader {
     uint32_t magic;
@@ -100,7 +112,7 @@ struct LobbyPeerEntry {
 struct LobbyStatePayload {
     uint8_t        started;
     uint8_t        max_players;
-    uint16_t       reserved;
+    LevelPlan      level_plan; // formerly reserved, still 16 bits
     LobbyPeerEntry entries[4];
     uint64_t lobby_generation;
 };
@@ -111,7 +123,7 @@ struct LobbyMaskPayload {
 };
 
 struct ReadyPayload {
-    uint8_t ready;
+    uint8_t ready; // 0 = not ready, 1 = legacy, 3 = native menu
 };
 
 struct StartPayload {
