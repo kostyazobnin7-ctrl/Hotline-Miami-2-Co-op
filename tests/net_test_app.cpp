@@ -28,11 +28,11 @@ int main() {
     net::NetSession client;
     const uint32_t dummy_exe_crc = 0x12345678;
 
-    if (!host.start_host(DEFAULT_PORT, "HostP1", dummy_exe_crc)) {
+    if (!host.start_host(DEFAULT_PORT, "HostP1", dummy_exe_crc, true)) {
         std::printf("FAIL: Host failed to bind\n");
         return 1;
     }
-    if (!client.start_client("127.0.0.1", DEFAULT_PORT, "ClientP2", dummy_exe_crc)) {
+    if (!client.start_client("127.0.0.1", DEFAULT_PORT, "ClientP2", dummy_exe_crc, true)) {
         std::printf("FAIL: Client failed to start\n");
         return 1;
     }
@@ -144,8 +144,8 @@ int main() {
 
     // Test 4-player session (P1 Host + P2, P3, P4 Clients) + P5 LobbyFull reject
     net::NetSession c3, c4, c5;
-    c3.start_client("127.0.0.1", DEFAULT_PORT, "ClientP3", dummy_exe_crc);
-    c4.start_client("127.0.0.1", DEFAULT_PORT, "ClientP4", dummy_exe_crc);
+    c3.start_client("127.0.0.1", DEFAULT_PORT, "ClientP3", dummy_exe_crc, true);
+    c4.start_client("127.0.0.1", DEFAULT_PORT, "ClientP4", dummy_exe_crc, true);
     for (int i = 0; i < 40; ++i) {
         uint32_t t = now_ms();
         host.update(t);
@@ -155,7 +155,7 @@ int main() {
         if (c3.state() == net::ConnectionState::Connected && c4.state() == net::ConnectionState::Connected) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    c5.start_client("127.0.0.1", DEFAULT_PORT, "ExtraP5", dummy_exe_crc);
+    c5.start_client("127.0.0.1", DEFAULT_PORT, "ExtraP5", dummy_exe_crc, true);
     for (int i = 0; i < 20; ++i) {
         uint32_t t = now_ms();
         host.update(t);
@@ -171,7 +171,7 @@ int main() {
 
     // Stability: invalid/malformed packets + disconnect + reconnect
     net::UdpSocket fuzz_sock;
-    fuzz_sock.open(0, true, 10);
+    fuzz_sock.open(0, true, 10, true);
     net::Endpoint host_ep{};
     net::Endpoint::parse("127.0.0.1", DEFAULT_PORT, host_ep);
     const uint8_t junk1[] = {0xDE, 0xAD, 0xBE, 0xEF, 0x01};
@@ -184,7 +184,7 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     bool freed_ok = (host.connected_peer_count() == 3);
-    c4.start_client("127.0.0.1", DEFAULT_PORT, "ClientP4_Reconn", dummy_exe_crc);
+    c4.start_client("127.0.0.1", DEFAULT_PORT, "ClientP4_Reconn", dummy_exe_crc, true);
     for (int i = 0; i < 30; ++i) {
         uint32_t t = now_ms();
         host.update(t);
@@ -238,7 +238,7 @@ int main() {
 
     // Test version mismatch rejection
     net::NetSession bad_client;
-    bad_client.start_client("127.0.0.1", DEFAULT_PORT, "BadExe", 0xDEADBEEF);
+    bad_client.start_client("127.0.0.1", DEFAULT_PORT, "BadExe", 0xDEADBEEF, true);
     for (int i = 0; i < 20; ++i) {
         uint32_t t = now_ms();
         host.update(t);

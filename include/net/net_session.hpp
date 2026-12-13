@@ -24,6 +24,11 @@ enum class ConnectionState : uint8_t {
     Rejected     = 3
 };
 
+// A lobby gate only: this does not assert local campaign initialization.
+enum class LobbyStartStatus : uint8_t {
+    HostUnavailable, AlreadyStarted, NoClients, WaitingForReady, CanStart
+};
+
 struct PeerSlot {
     bool        occupied = false;
     bool        ready = false;
@@ -54,6 +59,7 @@ public:
     void send_local_player_state(const PlayerStatePayload& st);
     void set_local_ready(bool ready);
     void set_local_mask_choice(uint8_t choice);
+    LobbyStartStatus lobby_start_status() const;
     void start_session(uint32_t room_id = 0);
     void send_room_flow(const RoomFlowPayload& rf);
     bool consume_pending_room_flow(RoomFlowPayload& out);

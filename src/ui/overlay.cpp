@@ -72,17 +72,14 @@ bool try_start_session(net::NetSession& session, bool host, uint32_t exe_crc) {
 }
 
 const char* lobby_start_blocker(const net::NetSession& session) {
-    if (session.role() != net::Role::Host ||
-        session.state() != net::ConnectionState::Connected) return "Host lobby is not connected.";
-    if (session.session_started()) return "Session already started.";
-    bool has_client = false;
-    for (size_t i = 1; i < session.peers().size(); ++i) {
-        const auto& peer = session.peers()[i];
-        if (!peer.occupied) continue;
-        has_client = true;
-        if (!peer.ready) return "Waiting for all connected players to mark Ready.";
+    switch (session.lobby_start_status()) {
+        case net::LobbyStartStatus::CanStart: return nullptr;
+        case net::LobbyStartStatus::AlreadyStarted: return "Session already started.";
+        case net::LobbyStartStatus::NoClients: return "Waiting for a client to join.";
+        case net::LobbyStartStatus::WaitingForReady: return "Waiting for all connected players to mark Ready.";
+        case net::LobbyStartStatus::HostUnavailable: return "Host lobby is not connected.";
     }
-    return has_client ? nullptr : "Waiting for a client to join.";
+    return "Lobby unavailable.";
 }
 
 void show_setup_error() {

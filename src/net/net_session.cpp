@@ -422,8 +422,23 @@ void NetSession::set_local_ready(bool ready) {
     }
 }
 
+LobbyStartStatus NetSession::lobby_start_status() const {
+    if (role_ != Role::Host || state_ != ConnectionState::Connected)
+        return LobbyStartStatus::HostUnavailable;
+    if (session_started_) return LobbyStartStatus::AlreadyStarted;
+
+    bool has_client = false;
+    for (size_t i = 1; i < peers_.size(); ++i) {
+        if (!peers_[i].occupied) continue;
+        has_client = true;
+        if (!peers_[i].ready) return LobbyStartStatus::WaitingForReady;
+    }
+    return has_client ? LobbyStartStatus::CanStart : LobbyStartStatus::NoClients;
+}
+
 void NetSession::start_session(uint32_t room_id) {
-    if (role_ != Role::Host || state_ != ConnectionState::Connected) return;
+    // All callers, including automatic starts, must respect the same lobby gate.
+    if (lobby_start_status() != LobbyStartStatus::CanStart) return;
     session_started_ = true;
     StartPayload sp{};
     sp.started = 1;
