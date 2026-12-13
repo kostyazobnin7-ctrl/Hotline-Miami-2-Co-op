@@ -95,3 +95,15 @@ add_test(NAME chapter_evidence COMMAND hm2_chapter_evidence_test)
 add_test(NAME room_step_contract COMMAND hm2_room_step_contract_test)
 add_test(NAME input_gate COMMAND hm2_input_gate_test)
 add_test(NAME network COMMAND hm2_net_test)
+
+# Standalone Win32 loopback exercise. No game, proxy DLL or Steam dependency.
+add_executable(hm2_two_process_worker tests/two_process_net_peer.cpp)
+target_link_libraries(hm2_two_process_worker PRIVATE hm2_net)
+add_executable(hm2_two_process_net_harness tests/two_process_net_harness.cpp)
+target_compile_definitions(hm2_two_process_net_harness PRIVATE _WIN32_WINNT=0x0A00)
+target_link_libraries(hm2_two_process_net_harness PRIVATE ws2_32)
+add_dependencies(hm2_two_process_net_harness hm2_two_process_worker)
+set_target_properties(hm2_two_process_worker hm2_two_process_net_harness PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/two_process")
+add_test(NAME two_process_net COMMAND hm2_two_process_net_harness "$<TARGET_FILE:hm2_two_process_worker>")
+set_tests_properties(two_process_net PROPERTIES TIMEOUT 60)
