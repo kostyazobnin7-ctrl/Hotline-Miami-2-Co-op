@@ -16,6 +16,15 @@ constexpr uint32_t fixture_crc = 0x1234abcd;
 constexpr uint32_t deadline_ms = 35000;
 constexpr const char* loopback = "127.0.0.1";
 static_assert(MAX_PLAYERS == 4);
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+constexpr unsigned last_phase = 4;
+#else
+constexpr unsigned last_phase = 3;
+#endif
+
+unsigned guest_mask(unsigned phase) {
+    return phase == 4 ? 2 : phase + 1;
+}
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #expr); return false; } } while (false)
 
@@ -24,6 +33,9 @@ struct Worker {
     const char* run_id;
     uint16_t port;
     HANDLE rebind;
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+    HANDLE timed_out = nullptr;
+#endif
     const ULONGLONG origin = GetTickCount64();
     NetSession session;
     uint16_t client_port = 0;
@@ -48,11 +60,11 @@ struct Worker {
         return false;
     }
 
-    // Only the rebind timing uses a local event. All evidence comes from UDP/session state.
-    bool wait_to_rebind() const {
+    // Events coordinate pauses and rebinds only. They are never proof of delivery.
+    bool wait_for(HANDLE event) const {
         const auto elapsed = now();
         if (elapsed >= deadline_ms) return false;
-        return WaitForSingleObject(rebind, (std::min)(10000u, deadline_ms - elapsed)) == WAIT_OBJECT_0;
+        return WaitForSingleObject(event, (std::min)(10000u, deadline_ms - elapsed)) == WAIT_OBJECT_0;
     }
 
     bool blocked(LobbyStartStatus expected) {
@@ -69,7 +81,7 @@ struct Worker {
             session.level_plan() == LevelPlan::NativeMenu && session.connected_peer_count() == 2 &&
             p[0].occupied && p[0].ready && p[0].player_id == 0 && p[0].nick == "Host" &&
             p[0].mask_choice == 1 && p[1].occupied && p[1].player_id == 1 &&
-            p[1].nick == "Guest" + std::to_string(phase) && p[1].mask_choice == phase + 1 &&
+            p[1].nick == "Guest" + std::to_string(phase) && p[1].mask_choice == guest_mask(phase) &&
             !p[2].occupied && !p[3].occupied;
     }
 
@@ -125,18 +137,88 @@ struct Worker {
         return true;
     }
 
-    bool host() {
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+    bool drop_probe(uint32_t tick) {
+        const auto& loss = hm2coop::fixture::loss;
+        CHECK(loss.dropped == 0);
+        session.send_local_player_state(sample(tick));
+        CHECK(loss.dropped == 1);
+        std::printf("Fixture drop %s tick=%u\n", role, tick);
+        return true;
+    }
+
+    bool fault_evidence() const {
+        const auto& loss = hm2coop::fixture::loss;
+        std::printf("Fixture %s dropped=%u duplicated=%u dropped_rx=%u duplicate_rx=%u follow_rx=%u\n",
+                    role, loss.dropped, loss.duplicated, loss.dropped_rx, loss.duplicate_rx, loss.follow_rx);
+        CHECK(loss.valid());
+        return marker("HM2_FAULT_OK");
+    }
+
+    bool reset_session() {
+        session.stop();
+        CHECK(session.state() == ConnectionState::Disconnected && session.role() == Role::None &&
+              !session.local_port() && !session.has_level_plan() && !session.session_started() &&
+              !session.connected_peer_count() && session.level_plan() == LevelPlan::Continue);
+        for (const auto& peer : session.peers())
+            CHECK(!peer.ready && !peer.has_state && !peer.mask_choice &&
+                  !peer.lobby_generation && !peer.lobby_request);
+        return true;
+    }
+
+    bool silence_host() {
+        const auto since = now();
+        CHECK(send(305)); // Last live host state. Do not update, stop or send Leave while waiting.
+        const auto sent = session.packets_sent();
+        CHECK(wait_for(timed_out));
+        const auto age = now() - since;
+        CHECK(age > PEER_TIMEOUT_MS && session.packets_sent() == sent && session.session_started());
+        std::printf("Host paused without pumping age_ms=%u\n", age);
+        // Close only after the client socket is closed. Restart on the exact same endpoint.
+        CHECK(reset_session() && bind_host());
+        return SetEvent(rebind) != FALSE;
+    }
+
+    bool observe_host_timeout() {
+        const auto observed = now();
+        auto last = session.peers()[0].last_recv_ms;
+        CHECK(last && session.state() == ConnectionState::Connected && session.session_started());
+        CHECK(until([&]{
+            if (session.state() != ConnectionState::Connected) return true;
+            last = session.peers()[0].last_recv_ms;
+            return false;
+        }));
+        const auto age = now() - last;
+        CHECK(age > PEER_TIMEOUT_MS && session.state() == ConnectionState::Disconnected &&
+              !session.local_port() && !session.has_level_plan());
+        std::printf("Client timeout age_ms=%u port=0 has_plan=0\n", age);
+        // Raw timeout need not purge peer or Start caches. Check that they are unusable.
+        const auto sent = session.packets_sent();
+        session.send_local_player_state(sample(306));
+        CHECK(blocked(LobbyStartStatus::HostUnavailable) && session.packets_sent() == sent);
+        CHECK(until([&]{ return now() - observed > PEER_TIMEOUT_MS; }));
+        CHECK(reset_session() && session.packets_sent() == sent);
+        std::puts("Client reset: no active session, occupied slots, Ready votes or player states");
+        return SetEvent(timed_out) && wait_for(rebind);
+    }
+#endif
+
+    bool bind_host() {
         session.set_local_mask_choice(1);
         CHECK(session.start_host(port, "Host", fixture_crc, true));
         CHECK(session.role() == Role::Host && session.local_player_id() == 0 && session.local_port() == port);
         CHECK(session.set_level_plan(LevelPlan::NativeMenu) && blocked(LobbyStartStatus::NoClients));
-        CHECK(marker("HM2_READY"));
+        return true;
+    }
+
+    bool host() {
+        CHECK(bind_host() && marker("HM2_READY"));
         CHECK(until([&]{ return session.packets_recv() && session.packets_sent(); }));
         CHECK(session.connected_peer_count() == 1 && blocked(LobbyStartStatus::NoClients));
         CHECK(SetEvent(rebind));
 
         uint64_t request = 0, generation = 0;
-        for (unsigned phase = 1; phase <= 3; ++phase) {
+        for (unsigned phase = 1; phase <= last_phase; ++phase) {
             const auto& peer = session.peers()[1];
             CHECK(until([&]{ return roster(phase); }));
             CHECK(!peer.ready && !peer.has_state && !session.session_started());
@@ -150,20 +232,31 @@ struct Worker {
             CHECK(client_port > port && client_port <= port + 8 &&
                   Endpoint::parse(loopback, client_port, expected) && peer.ep == expected);
             if (phase == 1) CHECK(marker("HM2_LINK", true));
+            if (phase == 4) CHECK(marker("HM2_RELINK", true));
             std::printf("Host phase %u: 127.0.0.1:%u roster P1/P2 + two empty; masks 1/%u\n",
-                        phase, unsigned(client_port), phase + 1);
+                        phase, unsigned(client_port), guest_mask(phase));
 
             const auto base = 100u * phase;
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            if (phase == 1) CHECK(drop_probe(91));
+#endif
             CHECK(send(base + 1) && receive(base + 2));
             CHECK(until([&]{ return peer.ready && session.lobby_start_status() == LobbyStartStatus::CanStart; }));
             CHECK(!session.set_level_plan(LevelPlan::Continue));
-            if (phase == 3) {
+            if (phase >= 3) {
                 session.start_session();
                 CHECK(session.session_started() && blocked(LobbyStartStatus::AlreadyStarted));
             }
             CHECK(send(base + 3));
             if (phase == 2) CHECK(receive(base + 4)); // Last client packet before real silence.
-            if (phase == 3) CHECK(receive(base + 4) && send(base + 5));
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            if (phase == 1) CHECK(receive(104) && send(105));
+            if (phase == 3) {
+                CHECK(receive(304) && silence_host());
+                continue;
+            }
+#endif
+            if (phase == last_phase) CHECK(receive(base + 4) && send(base + 5));
             CHECK(released(phase == 2));
             if (phase < 3) {
                 CHECK(blocked(LobbyStartStatus::NoClients));
@@ -178,9 +271,9 @@ struct Worker {
         CHECK(until([&]{ return session.state() == ConnectionState::Rejected; }));
         CHECK(session.reject_reason() == RejectReason::ExeMismatch && !session.session_started());
         std::puts("Client: synthetic CRC mismatch rejected");
-        CHECK(wait_to_rebind());
-        for (unsigned phase = 1; phase <= 3; ++phase) {
-            session.set_local_mask_choice(static_cast<uint8_t>(phase + 1));
+        CHECK(wait_for(rebind));
+        for (unsigned phase = 1; phase <= last_phase; ++phase) {
+            session.set_local_mask_choice(static_cast<uint8_t>(guest_mask(phase)));
             CHECK(session.start_client(loopback, port, "Guest" + std::to_string(phase), fixture_crc, true));
             CHECK(until([&]{ return roster(phase); }));
             CHECK(session.role() == Role::Client && session.local_player_id() == 1);
@@ -191,25 +284,36 @@ struct Worker {
             CHECK(!session.peers()[1].ready && !session.session_started());
             CHECK(!session.set_level_plan(LevelPlan::Continue) && blocked(LobbyStartStatus::HostUnavailable));
             if (phase == 1) CHECK(marker("HM2_READY") && marker("HM2_LINK", true));
+            if (phase == 4) CHECK(marker("HM2_RELINK", true));
             std::printf("Client phase %u: 127.0.0.1:%u roster P1/P2 + two empty; masks 1/%u\n",
-                        phase, unsigned(port), phase + 1);
+                        phase, unsigned(port), guest_mask(phase));
 
             const auto base = 100u * phase;
             CHECK(receive(base + 1));
             session.set_local_ready(true);
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            if (phase == 1) CHECK(drop_probe(92));
+#endif
             CHECK(send(base + 2) && receive(base + 3));
             if (phase == 2) {
                 const auto before = now();
                 CHECK(send(base + 4));
                 // No pump, stop or Leave until host independently expires the live slot.
-                CHECK(wait_to_rebind() && now() - before > PEER_TIMEOUT_MS);
-            } else if (phase == 3) {
+                CHECK(wait_for(rebind) && now() - before > PEER_TIMEOUT_MS);
+            } else if (phase >= 3) {
                 CHECK(until([&]{ return session.session_started(); }));
                 CHECK(roster(phase) && send(base + 4) && receive(base + 5));
             }
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            if (phase == 1) CHECK(send(104) && receive(105));
+            if (phase == 3) {
+                CHECK(observe_host_timeout());
+                continue;
+            }
+#endif
             session.stop();
             CHECK(session.state() == ConnectionState::Disconnected && !session.has_level_plan());
-            if (phase == 1) CHECK(wait_to_rebind());
+            if (phase == 1) CHECK(wait_for(rebind));
         }
         return true;
     }
@@ -236,15 +340,35 @@ int main(int argc, char** argv) {
                          OpenEventA(SYNCHRONIZE, FALSE, name.c_str());
     const bool collision = host && GetLastError() == ERROR_ALREADY_EXISTS;
     if (!gate) return 3;
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+    const auto ack_name = "Local\\HM2TestTimedOut_" + id;
+    SetLastError(ERROR_SUCCESS);
+    HANDLE ack = host ? CreateEventA(nullptr, FALSE, FALSE, ack_name.c_str()) :
+                        OpenEventA(EVENT_MODIFY_STATE, FALSE, ack_name.c_str());
+    if (!ack || (host && GetLastError() == ERROR_ALREADY_EXISTS)) {
+        if (ack) CloseHandle(ack);
+        CloseHandle(gate);
+        return 3;
+    }
+#endif
     bool ok = false;
     if (!collision && UdpSocket::init_network_subsystem()) {
         {
             Worker worker{argv[2], argv[6], port, gate};
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            worker.timed_out = ack;
+#endif
             ok = host ? worker.host() : worker.client();
             worker.session.stop();
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            ok = ok && worker.fault_evidence();
+#endif
             ok = ok && worker.now() < deadline_ms && worker.marker("HM2_PASS");
         }
         UdpSocket::shutdown_network_subsystem();
     }
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+    if (!CloseHandle(ack)) ok = false;
+#endif
     return CloseHandle(gate) && ok ? 0 : 1;
 }

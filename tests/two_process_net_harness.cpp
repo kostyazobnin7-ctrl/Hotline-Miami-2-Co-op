@@ -10,6 +10,16 @@
 
 namespace fs = std::filesystem;
 namespace {
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+constexpr auto worker_name = L"hm2_two_process_loss_worker.exe";
+constexpr auto test_name = "two_process_net_loss";
+constexpr size_t marker_count = 5;
+#else
+constexpr auto worker_name = L"hm2_two_process_worker.exe";
+constexpr auto test_name = "two_process_net";
+constexpr size_t marker_count = 3;
+#endif
+
 void require(bool ok, const std::string& reason) {
     if (!ok) throw std::runtime_error(reason);
 }
@@ -155,6 +165,7 @@ struct Peer {
                 if (line.rfind("RX " + role + " tick=", 0) == 0) received.push_back(line.substr(4 + role.size()));
             }
             if (line.rfind("HM2_READY", 0) == 0 || line.rfind("HM2_LINK", 0) == 0 ||
+                line.rfind("HM2_RELINK", 0) == 0 || line.rfind("HM2_FAULT_OK", 0) == 0 ||
                 line.rfind("HM2_PASS", 0) == 0 || line.rfind("HM2_FAIL", 0) == 0)
                 lines.push_back(line);
         }
@@ -174,10 +185,17 @@ struct Peer {
 
     int verify(int port) {
         const auto lines = markers(true);
-        require(lines.size() == 3 && lines[0] == "HM2_READY" + tag && lines[2] == "HM2_PASS" + tag,
+        require(lines.size() == marker_count && lines.front() == "HM2_READY" + tag && lines.back() == "HM2_PASS" + tag,
                 role + " missing, extra or mismatched process markers");
-        for (int i = 1; i <= 8; ++i)
-            if (lines[1] == "HM2_LINK" + tag + " " + std::to_string(port + i)) return port + i;
+        for (int i = 1; i <= 8; ++i) {
+            const auto link = tag + " " + std::to_string(port + i);
+            if (lines[1] != "HM2_LINK" + link) continue;
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            require(lines[2] == "HM2_RELINK" + link && lines[3] == "HM2_FAULT_OK" + tag,
+                    role + " missing same-port relink or fault evidence");
+#endif
+            return port + i;
+        }
         throw std::runtime_error(role + " mismatched loopback endpoint");
     }
 };
@@ -194,7 +212,7 @@ int run(int argc, wchar_t** argv) {
     const DWORD n = GetModuleFileNameW(nullptr, module, MAX_PATH);
     require(n && n < MAX_PATH, "cannot resolve harness location");
     const auto dir = fs::path(module).parent_path();
-    const auto exe = dir / L"hm2_two_process_worker.exe";
+    const auto exe = dir / worker_name;
     require(argc == 2 && fs::path(argv[1]).is_absolute() && fs::is_regular_file(exe) &&
             !fs::is_symlink(exe) && fs::equivalent(exe, argv[1]), "expected the built sibling worker");
     const std::string nonce = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64());
@@ -240,7 +258,7 @@ int run(int argc, wchar_t** argv) {
     const int client_port = host.verify(port);
     require(client.verify(port) == client_port, "worker endpoints disagree");
     require(host.matches(client) && client.matches(host), "missing or mismatched bidirectional state");
-    std::cout << "two_process_net PASS: host=127.0.0.1:" << port << " client=127.0.0.1:" << client_port
+    std::cout << test_name << " PASS: host=127.0.0.1:" << port << " client=127.0.0.1:" << client_port
               << " both exits=0; standalone UDP only\n";
     return 0;
 }
@@ -250,7 +268,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         return run(argc, argv);
     } catch (const std::exception& e) {
-        std::cerr << "two_process_net FAIL: " << e.what() << '\n';
+        std::cerr << test_name << " FAIL: " << e.what() << '\n';
         return 1;
     }
 }

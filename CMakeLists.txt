@@ -107,3 +107,24 @@ set_target_properties(hm2_two_process_worker hm2_two_process_net_harness PROPERT
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/two_process")
 add_test(NAME two_process_net COMMAND hm2_two_process_net_harness "$<TARGET_FILE:hm2_two_process_worker>")
 set_tests_properties(two_process_net PROPERTIES TIMEOUT 60)
+
+# Compile a separate, fixed loopback fixture. The forced include must apply to
+# every TU of this worker (one NetSession definition) and never to hm2_net.
+add_executable(hm2_two_process_loss_worker tests/two_process_net_peer.cpp
+    tests/two_process_loss_socket.hpp src/net/net_session.cpp src/net/udp_socket.cpp)
+target_include_directories(hm2_two_process_loss_worker PRIVATE include tests)
+target_link_libraries(hm2_two_process_loss_worker PRIVATE hm2_diag ws2_32)
+target_compile_definitions(hm2_two_process_loss_worker PRIVATE HM2_LOOPBACK_LOSS_FIXTURE)
+if(MSVC)
+    target_compile_options(hm2_two_process_loss_worker PRIVATE /FItwo_process_loss_socket.hpp)
+else()
+    target_compile_options(hm2_two_process_loss_worker PRIVATE -include two_process_loss_socket.hpp)
+endif()
+add_executable(hm2_two_process_loss_harness tests/two_process_net_harness.cpp)
+target_compile_definitions(hm2_two_process_loss_harness PRIVATE _WIN32_WINNT=0x0A00 HM2_LOOPBACK_LOSS_FIXTURE)
+target_link_libraries(hm2_two_process_loss_harness PRIVATE ws2_32)
+add_dependencies(hm2_two_process_loss_harness hm2_two_process_loss_worker)
+set_target_properties(hm2_two_process_loss_worker hm2_two_process_loss_harness PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/two_process_loss")
+add_test(NAME two_process_net_loss COMMAND hm2_two_process_loss_harness "$<TARGET_FILE:hm2_two_process_loss_worker>")
+set_tests_properties(two_process_net_loss PROPERTIES TIMEOUT 60)
