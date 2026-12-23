@@ -65,6 +65,17 @@ bool UdpSocket::open(uint16_t bind_port, bool try_range, int max_tries, bool loo
         addr.sin_port = htons(p);
 
         if (bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+            if (loopback_only) {
+                sockaddr_in bound{};
+                int size = sizeof(bound);
+                if (getsockname(s, reinterpret_cast<sockaddr*>(&bound), &size) != 0 ||
+                    bound.sin_family != AF_INET || bound.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+                    closesocket(s);
+                    HM2_LOG_ERR("NET", "Could not verify local-only UDP binding");
+                    return false;
+                }
+            }
+            loopback_only_ = loopback_only;
             sock_ = static_cast<uintptr_t>(s);
             local_port_ = p;
             HM2_LOG_INFO("NET", "UDP socket bound to port " + std::to_string(p));
@@ -81,11 +92,13 @@ void UdpSocket::close() {
         closesocket(static_cast<SOCKET>(sock_));
         sock_ = INVALID_HANDLE_VAL;
         local_port_ = 0;
+        loopback_only_ = false;
     }
 }
 
 bool UdpSocket::send_to(const Endpoint& dst, const void* data, size_t len) {
     if (sock_ == INVALID_HANDLE_VAL || !data || len == 0) return false;
+    if (loopback_only_ && dst.ip_be != htonl(INADDR_LOOPBACK)) return false;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = dst.ip_be;
@@ -116,6 +129,7 @@ int UdpSocket::recv_from(Endpoint& src, void* buf, size_t max_len) {
         }
         return -1;
     }
+    if (loopback_only_ && addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return 0;
     src.ip_be = addr.sin_addr.S_un.S_addr;
     src.port_be = addr.sin_port;
     return recvd;

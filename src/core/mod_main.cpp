@@ -3,6 +3,7 @@
 #include "diag/crash_handler.hpp"
 #include "diag/logger.hpp"
 #include "game/hm2_state.hpp"
+#include "net/localhost_mode.hpp"
 #include "net/udp_socket.hpp"
 #include "persist/save_sync.hpp"
 #include "ui/overlay.hpp"
@@ -43,6 +44,7 @@ std::string g_shot_path;
 std::atomic<bool> g_shot_taken{false};
 int32_t g_auto_room = -1;
 bool g_autotest = false;
+std::atomic<int32_t> g_restart_room{-1};
 bool g_menu_demo = false;
 bool g_saw_265 = false;
 
@@ -65,6 +67,8 @@ void parse_cli_args() {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return;
 
+    const bool local = localhost_only();
+    if (local) HM2_LOG_INFO("NET", "Co-op UDP restricted to 127.0.0.1");
     bool want_host = false;
     std::string join_ip;
     uint16_t port = DEFAULT_PORT;
@@ -86,6 +90,12 @@ void parse_cli_args() {
             join_ip = to_utf8(argv[++i]);
         } else if (arg == "-coop_nick" && i + 1 < argc) {
             nick = to_utf8(argv[++i]);
+        } else if (arg == "-coop_port" && local) {
+            if (i + 1 >= argc || !net::parse_localhost_port(to_utf8(argv[++i]), port)) {
+                LocalFree(argv);
+                HM2_LOG_ERR("NET", "Localhost requires a UDP port from 1024 to 65527");
+                return;
+            }
         } else if (arg == "-coop_port" && i + 1 < argc) {
             int p = std::atoi(to_utf8(argv[++i]).c_str());
             if (p >= 1024 && p <= 65535) port = static_cast<uint16_t>(p);
@@ -102,9 +112,10 @@ void parse_cli_args() {
     LocalFree(argv);
 
     if (want_host) {
-        g_net_session.start_host(port, nick.empty() ? "HostP1" : nick, g_exe_info.crc32);
+        g_net_session.start_host(port, nick.empty() ? "HostP1" : nick, g_exe_info.crc32, local);
+        if (g_autotest && local) g_net_session.set_level_plan(net::LevelPlan::NativeMenu);
     } else if (!join_ip.empty()) {
-        g_net_session.start_client(join_ip, port, nick.empty() ? "ClientP2" : nick, g_exe_info.crc32);
+        g_net_session.start_client(join_ip, port, nick.empty() ? "ClientP2" : nick, g_exe_info.crc32, local);
     }
 }
 
@@ -193,23 +204,20 @@ void process_present_frame(IDirect3DDevice9* dev) {
     } else if (gsnap.valid && g_menu_demo && saw_265 && gsnap.room_id == 265 && room_frames % 50 == 35) {
         ui::inject_raw_key(VK_RETURN, false);
     }
-    if (gsnap.valid && g_autotest && saw_265 && !gsnap.local_player.found) {
-        // Host drives campaign progression; Client only skips intro splash (265) to reach room 0, then waits for RoomFlow!
-        bool should_press = (g_net_session.role() == net::Role::Host) || (gsnap.room_id == 265);
-        if (should_press) {
-            if (room_frames % 50 == 30) {
-                ui::inject_raw_key(VK_RETURN, true);
-            } else if (room_frames % 50 == 35) {
-                ui::inject_raw_key(VK_RETURN, false);
-            } else if (room_frames % 50 == 40) {
-                ui::inject_raw_key(VK_SPACE, true);
-            } else if (room_frames % 50 == 45) {
-                ui::inject_raw_key(VK_SPACE, false);
-            }
+    // Each test process must use its own native campaign initialization.
+    // Always release a key even if pressing it changed rooms.
+    if (g_autotest) {
+        static int release_frame = 0;
+        if (release_frame && frame_cnt >= release_frame) {
+            ui::inject_raw_key(VK_RETURN, false);
+            release_frame = 0;
         }
-    }
-    if (gsnap.valid && g_autotest && gsnap.local_player.found) {
-        ui::set_menu_open(true);
+        if (!release_frame && gsnap.valid && saw_265 && !gsnap.local_player.found &&
+            room_frames % 60 == 30 && (gsnap.room_id == 265 || gsnap.room_id == 384 ||
+            g_net_session.session_started() || !localhost_only())) {
+            ui::inject_raw_key(VK_RETURN, true);
+            release_frame = frame_cnt + 5;
+        }
     }
 
     g_latest_gsnap = gsnap;
@@ -220,11 +228,11 @@ void process_present_frame(IDirect3DDevice9* dev) {
 
     if (g_autotest && g_net_session.state() == net::ConnectionState::Connected) {
         static bool sent_auto_ready = false;
-        if (!sent_auto_ready) {
+        if (!sent_auto_ready && g_net_session.has_level_plan()) {
             sent_auto_ready = true;
             g_net_session.set_local_ready(true);
         }
-        if (g_net_session.role() == net::Role::Host && !g_net_session.session_started() && gsnap.local_player.found) {
+        if (g_net_session.role() == net::Role::Host && !g_net_session.session_started() && (gsnap.local_player.found || localhost_only())) {
             g_net_session.start_session(static_cast<uint32_t>(gsnap.room_id));
         }
     }
@@ -249,6 +257,18 @@ void process_present_frame(IDirect3DDevice9* dev) {
             pst.sprite_id = ui::get_selected_skin();
             pst.frame = gsnap.local_player.image_index;
         }
+        if (gsnap.room_id == 2 && g_exe_info.crc32 == 0x78060780 && gsnap.local_player.found) {
+            if (gsnap.tutorial.down) pst.flags |= net::TUTORIAL_DOWN;
+            if (gsnap.tutorial.finished()) pst.flags |= net::TUTORIAL_FINISHED;
+        }
+        if (local_autotest()) {
+            static uint8_t prior = 0;
+            const auto outcome = uint8_t(pst.flags & (net::TUTORIAL_DOWN | net::TUTORIAL_FINISHED));
+            if (outcome != prior) {
+                HM2_LOG_INFO("COMBAT", "Native tutorial state=" + std::to_string(outcome));
+                prior = outcome;
+            }
+        }
         g_net_session.send_local_player_state(pst);
 
         // Sync doors at ~10Hz when in gameplay room
@@ -266,8 +286,8 @@ void process_present_frame(IDirect3DDevice9* dev) {
                     dp.doors[i].angle = doors[i].angle;
                     dp.doors[i].object_index = doors[i].object_index;
                 }
+                g_net_session.send_doors(dp);
                 if (g_net_session.role() == net::Role::Host) {
-                    g_net_session.send_doors(dp);
                     static bool logged_open_door = false;
                     if (!logged_open_door) {
                         for (uint32_t i = 0; i < dp.count; ++i) {
@@ -292,6 +312,16 @@ void process_present_frame(IDirect3DDevice9* dev) {
         }
 
         // Sync Pause (Escape) in gameplay rooms + SaveSync on client
+        if (g_net_session.role() == net::Role::Host && g_net_session.session_started() &&
+            g_net_session.level_plan() == net::LevelPlan::NativeMenu && gsnap.valid &&
+            gsnap.room_id > 0 && gsnap.local_player.found && !ui::is_menu_open()) {
+            static bool restart_down = false;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+            const bool down = pid == GetCurrentProcessId() && (GetAsyncKeyState(VK_F6) & 0x8000);
+            if (down && !restart_down) g_restart_room.store(gsnap.room_id);
+            restart_down = down;
+        }
         if (gsnap.local_player.found && g_net_session.role() == net::Role::Host) {
             static bool esc_prev = false;
             bool esc_now = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
@@ -314,6 +344,31 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 }
             }
         }
+    }
+
+    // Only the confirmed tutorial target can receive a shared execution.
+    // Repeated snapshots carry the result, never raw key codes or a movement command.
+    static game::TutorialAssist assist;
+    bool partner_finished = false;
+    DWORD foreground_pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foreground_pid);
+    const bool active = g_exe_info.crc32 == 0x78060780 && gsnap.valid && gsnap.room_id == 2 &&
+        gsnap.local_player.found && g_net_session.state() == net::ConnectionState::Connected &&
+        g_net_session.session_started() && g_net_session.level_plan() == net::LevelPlan::NativeMenu &&
+        !ui::is_menu_open() && (local_autotest() || foreground_pid == GetCurrentProcessId());
+    if (active) {
+        for (const auto& peer : g_net_session.peers()) {
+            if (peer.occupied && peer.has_state && peer.player_id != g_net_session.local_player_id() &&
+                now_ms - peer.sample_ms < 350 && peer.last_state.room_id == 2 &&
+                (peer.last_state.flags & 1) && (peer.last_state.flags & net::TUTORIAL_FINISHED))
+                partner_finished = true;
+        }
+    }
+    const auto key = assist.step(active, partner_finished,
+        gsnap.tutorial.in_reach(gsnap.local_player.x, gsnap.local_player.y));
+    if (key != game::AssistKey::None) {
+        ui::inject_raw_key(VK_SPACE, key == game::AssistKey::Press);
+        if (key == game::AssistKey::Press) HM2_LOG_INFO("COMBAT", "Applying teammate tutorial finish in reach");
     }
 
     // Render ImGui directly onto the BackBuffer
@@ -352,7 +407,14 @@ void process_present_frame(IDirect3DDevice9* dev) {
     }
 
     static int gameplay_frames = 0;
-    if (gsnap.valid && gsnap.local_player.found) {
+    bool together = g_net_session.session_started() && g_net_session.connected_peer_count() >= 2;
+    for (const auto& peer : g_net_session.peers()) {
+        if (peer.occupied && peer.player_id != g_net_session.local_player_id() &&
+            (!peer.has_state || !(peer.last_state.flags & 1) || int32_t(peer.last_state.room_id) != gsnap.room_id))
+            together = false;
+    }
+    if (gsnap.valid && gsnap.local_player.found &&
+        (!g_autotest || !localhost_only() || together || gameplay_frames > 0)) {
         ++gameplay_frames;
         if (gameplay_frames == 1) {
             char pbuf[192];
@@ -408,20 +470,39 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 g_net_session.send_story_event(ev);
                 HM2_LOG_INFO("FLOW", "Host triggered StoryEvent::PauseState (off)");
             }
-            if (gameplay_frames == 195) {
-                net::StoryEventPayload ev{};
-                ev.event_type = static_cast<uint8_t>(net::StoryEventType::LevelRestart);
-                ev.seq = 3;
-                ev.room_id = gsnap.room_id;
-                g_net_session.send_story_event(ev);
-                HM2_LOG_INFO("FLOW", "Host triggered StoryEvent::LevelRestart room=" + std::to_string(gsnap.room_id));
+            if (gameplay_frames == 195 && localhost_only()) g_restart_room.store(gsnap.room_id);
+        }
+        if (local_autotest() && gsnap.room_id == 2) {
+            const bool initiator = g_net_session.role() == net::Role::Host;
+            const int n = gameplay_frames - (initiator ? 300 : 550);
+            {
+                if (n == 10 || n == 60) ui::inject_raw_key('A', n == 10);
+                if (n == 70 || n == 109) ui::inject_raw_key('W', n == 70);
+                if (initiator && n >= 130 && n < 300 && (n % 20 == 10 || n % 20 == 15))
+                    ui::inject_raw_key(VK_SPACE, n % 20 == 10);
+                if (initiator && n >= 160 && n < 300 && (n % 14 == 0 || n % 14 == 4))
+                    ui::test_click(n % 14 == 0);
             }
+            if (n == 129 || n == 165 || n == 310) {
+                HM2_LOG_INFO("QA", "Combat frame=" + std::to_string(n));
+                game::dump_world_objects(gsnap.room_id);
+                if (!g_shot_path.empty()) save_backbuffer_bmp(dev, g_shot_path + "." + std::to_string(n) + ".bmp");
+            }
+        }
+        if (g_autotest && gameplay_frames == 260) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "After restart room=%d position=(%.1f,%.1f)",
+                          gsnap.room_id, gsnap.local_player.x, gsnap.local_player.y);
+            HM2_LOG_INFO("QA", line);
+            if (!g_shot_path.empty()) save_backbuffer_bmp(dev, g_shot_path + ".restart.bmp");
         }
         if (!g_shot_path.empty() && gameplay_frames == 30) {
             save_backbuffer_bmp(dev, g_shot_path + ".early.bmp");
         }
     }
 
+    if (g_autotest && frame_cnt == 1650 && !g_shot_path.empty())
+        save_backbuffer_bmp(dev, g_shot_path + ".menu.bmp");
     if (!g_shot_path.empty() && !g_shot_taken.load() && (gameplay_frames >= 130 || frame_cnt >= 3600)) {
         g_shot_taken.store(true);
         save_backbuffer_bmp(dev, g_shot_path);
@@ -570,16 +651,18 @@ bool install_dx9_hooks() {
 
     void* c9 = reinterpret_cast<void*>(GetProcAddress(d3d9, "Direct3DCreate9"));
     void* c9ex = reinterpret_cast<void*>(GetProcAddress(d3d9, "Direct3DCreate9Ex"));
-    if (c9 && MH_CreateHook(c9, reinterpret_cast<void*>(&hook_Direct3DCreate9),
-                            reinterpret_cast<void**>(&p_orig_d3d9_create)) == MH_OK) {
-        MH_EnableHook(c9);
-        HM2_LOG_INFO("LOADER", "Hooked Direct3DCreate9");
+    // Install both creation hooks in one pass so Ex cannot slip through
+    // while MinHook is enabling the legacy entry point.
+    const bool ex = c9ex && MH_CreateHook(c9ex, reinterpret_cast<void*>(&hook_Direct3DCreate9Ex),
+        reinterpret_cast<void**>(&p_orig_d3d9_createex)) == MH_OK && MH_QueueEnableHook(c9ex) == MH_OK;
+    const bool standard = c9 && MH_CreateHook(c9, reinterpret_cast<void*>(&hook_Direct3DCreate9),
+        reinterpret_cast<void**>(&p_orig_d3d9_create)) == MH_OK && MH_QueueEnableHook(c9) == MH_OK;
+    if ((!ex && !standard) || MH_ApplyQueued() != MH_OK) {
+        HM2_LOG_ERR("LOADER", "Could not enable DX9 hooks");
+        return false;
     }
-    if (c9ex && MH_CreateHook(c9ex, reinterpret_cast<void*>(&hook_Direct3DCreate9Ex),
-                              reinterpret_cast<void**>(&p_orig_d3d9_createex)) == MH_OK) {
-        MH_EnableHook(c9ex);
-        HM2_LOG_INFO("LOADER", "Hooked Direct3DCreate9Ex");
-    }
+    if (ex) HM2_LOG_INFO("LOADER", "Hooked Direct3DCreate9Ex");
+    if (standard) HM2_LOG_INFO("LOADER", "Hooked Direct3DCreate9");
     return true;
 }
 
@@ -591,6 +674,19 @@ static_assert(!can_receive_host_room_actions(-1) && !can_receive_host_room_actio
               && !can_receive_host_room_actions(265) && can_receive_host_room_actions(0));
 
 void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_force_restart) {
+    const auto requested = g_restart_room.exchange(-1);
+    if (requested > 0 && requested == cur_room && g_net_session.role() == net::Role::Host &&
+        g_net_session.state() == net::ConnectionState::Connected && g_net_session.session_started() &&
+        g_net_session.level_plan() == net::LevelPlan::NativeMenu) {
+        out_override_room = cur_room;
+        out_force_restart = true;
+        net::StoryEventPayload restart{};
+        restart.event_type = static_cast<uint8_t>(net::StoryEventType::LevelRestart);
+        restart.room_id = cur_room;
+        g_net_session.send_story_event(restart);
+        HM2_LOG_INFO("FLOW", "Host restarting team in room=" + std::to_string(cur_room));
+        return;
+    }
     if (g_net_session.role() != net::Role::Client ||
         g_net_session.state() != net::ConnectionState::Connected) {
         return;
@@ -602,6 +698,7 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
     }
     net::StoryEventPayload ev{};
     if (g_net_session.consume_pending_story_event(ev)) {
+        if (ev.room_id != cur_room || cur_room <= 0) return;
         if (ev.event_type == static_cast<uint8_t>(net::StoryEventType::LevelRestart) && ev.room_id > 0) {
             out_override_room = ev.room_id;
             out_force_restart = true;
@@ -617,6 +714,7 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
     if (!g_net_session.consume_pending_room_flow(rf)) {
         return;
     }
+    if (g_net_session.level_plan() == net::LevelPlan::NativeMenu) return;
     if (rf.room_id > 0 && rf.room_id != 386 && rf.room_id != 265) {
         HM2_LOG_INFO("INIT", "Client pre-RoomFlow " + std::to_string(cur_room) + " -> " +
                      std::to_string(rf.room_id) + " seq=" + std::to_string(rf.flow_seq) +
@@ -672,6 +770,7 @@ void on_room_post_step(int32_t new_room, bool transitioned) {
     rf.paused = 0;
     rf.flags = (new_room == prev_host_room) ? 1 : 0; // bit0=1 only on same-room restart
     prev_host_room = new_room;
+    if (g_net_session.level_plan() == net::LevelPlan::NativeMenu) return;
     g_net_session.send_room_flow(rf);
     char fbuf[128];
     std::snprintf(fbuf, sizeof(fbuf), "Host broadcast RoomFlow: room=%d (seq=%u)", new_room, host_flow_seq);
@@ -736,6 +835,19 @@ void on_frame_render() {
     // Handled inside hook_EndScene
 }
 
+bool localhost_only() {
+    // The overlay can draw before parse_cli_args runs. Resolve once for all entry points.
+    static const bool local = [] {
+        int argc = 0;
+        auto** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (!argv) return true; // Never fall back to a wildcard bind on argument read failure.
+        const bool requested = net::localhost_only_requested(argc, argv);
+        LocalFree(argv);
+        return requested;
+    }();
+    return local;
+}
+
 const loader::ExeInfo& get_exe_info() {
     return g_exe_info;
 }
@@ -755,6 +867,8 @@ const sync::RemoteInterpolator& get_interpolator() {
 uint32_t get_current_time_ms() {
     return get_now_ms();
 }
+
+bool local_autotest() { return g_autotest && localhost_only(); }
 
 bool is_in_main_menu() {
     return g_latest_gsnap.valid && g_latest_gsnap.room_id == 0 && g_saw_265;

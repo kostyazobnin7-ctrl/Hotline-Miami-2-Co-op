@@ -12,7 +12,7 @@ using ui::LevelAction;
 
 constexpr auto legacy = LevelPlan::Continue;
 constexpr auto manual = LevelPlan::NativeMenu;
-static_assert(NET_PROTO_VERSION == 2 && sizeof(LobbyStatePayload) == 132);
+static_assert(NET_PROTO_VERSION == 3 && sizeof(LobbyStatePayload) == 132);
 static_assert(offsetof(LobbyStatePayload, level_plan) == 2 && offsetof(LobbyStatePayload, entries) == 4);
 static_assert(offsetof(LobbyStatePayload, lobby_generation) == 124);
 static_assert(sizeof(ReadyPayload) == 1 && sizeof(StartPayload) == 8);
@@ -98,6 +98,11 @@ int main() {
     const auto sent = host.packets_sent();
     host.start_session();
     CHECK(host.packets_sent() == sent);
+    host.send_room_flow({2, 1, 0, 0, 0});
+    for (unsigned i = 0; i < 10; ++i) {
+        t += 16;
+        host.update(t); p2.update(t); p3.update(t); p4.update(t);
+    }
     RoomFlowPayload flow{};
     CHECK(!p2.consume_pending_room_flow(flow) && !p3.consume_pending_room_flow(flow) && !p4.consume_pending_room_flow(flow));
 

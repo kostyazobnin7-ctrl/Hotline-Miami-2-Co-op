@@ -13,12 +13,13 @@
 namespace hm2coop::fixture {
 // One NetSession in each worker process; retain evidence across its reconnects.
 struct Evidence {
+    unsigned control_drops = 0;
     unsigned dropped = 0, duplicated = 0;
     unsigned dropped_rx = 0, duplicate_rx = 0, follow_rx = 0;
     bool failed = false;
 
     bool valid() const {
-        return !failed && dropped == 1 && duplicated == 1 && dropped_rx == 0 &&
+        return !failed && control_drops == 1 && dropped == 1 && duplicated == 1 && dropped_rx == 0 &&
                duplicate_rx == 2 && follow_rx == 1;
     }
 };
@@ -74,6 +75,15 @@ public:
     bool send_to(const Endpoint& dst, const void* bytes, size_t length) {
         if (!local_peer(dst)) return fail();
         auto& evidence = fixture::loss;
+        if (length >= sizeof(PacketHeader) && !evidence.control_drops) {
+            PacketHeader header{};
+            std::memcpy(&header, bytes, sizeof(header));
+            const auto target = host_ ? MsgType::StoryEvent : MsgType::ControlAck;
+            if (header.type == static_cast<uint8_t>(target)) {
+                ++evidence.control_drops;
+                return true;
+            }
+        }
         const auto tick = sample(bytes, length, host_);
         if (tick == (host_ ? 91u : 92u)) {
             if (evidence.dropped || evidence.duplicated) return fail();

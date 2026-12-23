@@ -4,6 +4,7 @@
 #include "diag/logger.hpp"
 #include "game/hm2_state.hpp"
 #include "game/wad_sprites.hpp"
+#include "net/localhost_mode.hpp"
 #include "persist/save_sync.hpp"
 
 #include "imgui.h"
@@ -13,6 +14,7 @@
 #include "ui/input_gate.hpp"
 #include "ui/level_select.hpp"
 #include <atomic>
+#include <algorithm>
 
 #include <d3d9.h>
 #include <cmath>
@@ -55,6 +57,11 @@ char g_ip_buf[64] = "127.0.0.1";
 int  g_port = DEFAULT_PORT;
 const char* g_setup_error = nullptr;
 
+void draw_host_ip() {
+    if (core::localhost_only()) ImGui::Text("Host IP: %s (locked)", net::localhost_ip);
+    else ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
+}
+
 bool try_start_session(net::NetSession& session, bool host, uint32_t exe_crc) {
     g_setup_error = nullptr;
     if (g_port < 1024 || g_port > 65527) {
@@ -62,11 +69,12 @@ bool try_start_session(net::NetSession& session, bool host, uint32_t exe_crc) {
         return false;
     }
     const auto port = static_cast<uint16_t>(g_port);
+    const bool local = core::localhost_only();
     if (host) {
-        if (session.start_host(port, g_nick_buf, exe_crc)) return true;
+        if (session.start_host(port, g_nick_buf, exe_crc, local)) return true;
         g_setup_error = "Could not open the host UDP port. Check the port or choose another.";
     } else {
-        if (session.start_client(g_ip_buf, port, g_nick_buf, exe_crc)) return true;
+        if (session.start_client(local ? net::localhost_ip : g_ip_buf, port, g_nick_buf, exe_crc, local)) return true;
         g_setup_error = "Could not start the client. Check the host IPv4 address and local UDP ports.";
     }
     return false;
@@ -114,7 +122,7 @@ void draw_level_select(net::NetSession& session, bool in_main_menu) {
         ImGui::Text("Host: %s", level_plan_label(plan));
     }
     if (session.level_plan() == net::LevelPlan::NativeMenu)
-        ImGui::TextWrapped("After Start the host chooses in HM2. No automatic chapter launch. Update all players.");
+        ImGui::TextWrapped("After Start, everyone selects the same chapter in HM2. Room changes are manual. Host F6 restarts the room.");
 }
 
 void show_setup_error() {
@@ -364,6 +372,15 @@ void set_coop_screen(CoopScreen scr) {
     g_coop_screen = scr;
 }
 
+void test_click(bool down) {
+    if (!core::local_autotest() || !g_hwnd || !g_orig_wndproc) return;
+    g_fake_raw_data = {};
+    g_fake_raw_data.header.dwType = RIM_TYPEMOUSE;
+    g_fake_raw_data.header.dwSize = sizeof(RAWINPUT);
+    g_fake_raw_data.data.mouse.usButtonFlags = down ? RI_MOUSE_LEFT_BUTTON_DOWN : RI_MOUSE_LEFT_BUTTON_UP;
+    CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
+}
+
 void inject_raw_key(uint16_t vk, bool down) {
     if (!g_hwnd || !g_orig_wndproc) return;
     std::memset(&g_fake_raw_data, 0, sizeof(g_fake_raw_data));
@@ -397,8 +414,38 @@ void render_overlay() {
 
     const auto& exe = core::get_exe_info();
     const auto& gsnap = core::get_latest_game_snapshot();
+    // Notify the hidden QA window on its own message thread, never synchronously
+    // inside Present. This does not change the desktop foreground window.
+    static bool qa_activated = false;
+    if (core::local_autotest() && !qa_activated && core::is_in_main_menu() && !IsWindowVisible(g_hwnd)) {
+        qa_activated = true;
+        PostMessageW(g_hwnd, WM_ACTIVATEAPP, TRUE, 0);
+        PostMessageW(g_hwnd, WM_SETFOCUS, 0, 0);
+    }
     const auto& interp = core::get_interpolator();
     uint32_t now_ms = core::get_current_time_ms();
+
+    if (sess.state() == net::ConnectionState::Connected && sess.session_started() &&
+        sess.level_plan() == net::LevelPlan::NativeMenu) {
+        int present = gsnap.valid && gsnap.local_player.found ? 1 : 0;
+        for (const auto& peer : sess.peers()) {
+            if (peer.occupied && peer.player_id != sess.local_player_id() && peer.has_state &&
+                (peer.last_state.flags & 1) && int32_t(peer.last_state.room_id) == gsnap.room_id)
+                ++present;
+        }
+        const int total = int(sess.connected_peer_count());
+        if (!gsnap.local_player.found || present != total) {
+            auto* hud = ImGui::GetForegroundDrawList();
+            char hint[96];
+            if (!gsnap.local_player.found)
+                std::snprintf(hint, sizeof(hint), "CO-OP   /   Pick the same chapter on each PC");
+            else
+                std::snprintf(hint, sizeof(hint), "CO-OP   /   Room %d    %d of %d players", gsnap.room_id, present, total);
+            const auto size = ImGui::CalcTextSize(hint);
+            hud->AddRectFilled({12,48}, {36 + size.x,64 + size.y}, IM_COL32(19,9,36,225), 4);
+            hud->AddText({24,56}, IM_COL32(100,245,236,255), hint);
+        }
+    }
 
     // World-space remote player rendering onto BackgroundDrawList
     if (sess.state() == net::ConnectionState::Connected && gsnap.valid &&
@@ -431,7 +478,7 @@ void render_overlay() {
         for (const auto& p : sess.peers()) {
             if (!p.occupied || p.player_id == sess.local_player_id()) continue;
             auto ip = interp.sample(p.player_id, now_ms);
-            if (!ip.active || static_cast<int32_t>(ip.room_id) != gsnap.room_id) continue;
+            if (!p.has_state || !(p.last_state.flags & 1) || !ip.active || static_cast<int32_t>(ip.room_id) != gsnap.room_id) continue;
 
             auto& ws = walk_states[p.player_id % MAX_PLAYERS];
             float dx = ws.init ? (ip.x - ws.prev_x) : 0.0f;
@@ -469,6 +516,22 @@ void render_overlay() {
             };
             char lbl[48];
             std::snprintf(lbl, sizeof(lbl), "[P%u] %s", p.player_id + 1, p.nick.c_str());
+            const float cx = disp.x * 0.5f, cy = disp.y * 0.5f;
+            if (cx > 50 && cy > 50 && (sx < 0 || sy < 0 || sx > disp.x || sy > disp.y)) {
+                const float vx = sx - cx, vy = sy - cy;
+                const float scale = 1.f / (std::max)(std::fabs(vx) / (cx - 34), std::fabs(vy) / (cy - 34));
+                const float x = cx + vx * scale, y = cy + vy * scale;
+                const float len = std::hypot(vx, vy);
+                const float ux = vx / len, uy = vy / len;
+                const auto color = kTagColors[p.player_id % 4];
+                bg->AddTriangleFilled({x + 23*ux, y + 23*uy}, {x + 12*ux - 6*uy, y + 12*uy + 6*ux},
+                                      {x + 12*ux + 6*uy, y + 12*uy - 6*ux}, color);
+                bg->AddCircleFilled({x,y}, 12, IM_COL32(19,9,36,220));
+                char id[] = {'P', char('1' + p.player_id), 0};
+                const auto size = ImGui::CalcTextSize(id);
+                bg->AddText({x - size.x/2, y - size.y/2}, color, id);
+                continue;
+            }
             bg->AddText(ImVec2(sx - 26.0f, sy - 14.0f * unit), kTagColors[p.player_id % 4], lbl);
         }
     }
@@ -551,7 +614,8 @@ void render_overlay() {
                 ImGui::SetWindowFontScale(2.0f);
                 ImGui::TextColored(ImVec4(0.0f, 0.92f, 1.0f, 1.0f), "HOTLINE MIAMI 2 // CO-OP");
                 ImGui::SetWindowFontScale(1.1f);
-                ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.65f, 1.0f), "v%s  |  ORIGINAL WAD ASSETS  |  UP TO 4 PLAYERS", MOD_VERSION);
+                ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.65f, 1.0f), core::localhost_only() ?
+                    "v%s  |  LOCALHOST ONLY  |  127.0.0.1" : "v%s  |  ORIGINAL WAD ASSETS  |  UP TO 4 PLAYERS", MOD_VERSION);
                 ImGui::Separator();
                 ImGui::Spacing();
 
@@ -594,7 +658,7 @@ void render_overlay() {
                     ImGui::Spacing();
                     ImGui::PushItemWidth(320.0f);
                     ImGui::InputText("Nickname", g_nick_buf, sizeof(g_nick_buf));
-                    ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
+                    draw_host_ip();
                     ImGui::InputInt("Port", &g_port);
                     ImGui::PopItemWidth();
                     ImGui::Spacing();
@@ -605,7 +669,8 @@ void render_overlay() {
                         }
                         show_setup_error();
                     } else if (sess.state() == net::ConnectionState::Connecting) {
-                        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Connecting to %s:%d ...", g_ip_buf, g_port);
+                        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Connecting to %s:%d ...",
+                                           core::localhost_only() ? net::localhost_ip : g_ip_buf, g_port);
                         if (ImGui::Button("CANCEL", ImVec2(180, 40))) {
                             sess.stop();
                         }
@@ -693,7 +758,7 @@ void render_overlay() {
                                 if (action == LevelAction::ContinueCampaign) {
                                     core::trigger_campaign_continue();
                                 } else if (action == LevelAction::ManualMenu) {
-                                    // Leave native navigation to the host. Never force a room ID.
+                                    // Each player uses their native menu. Never force a room ID.
                                     g_menu_open = false;
                                     ImGui::GetIO().ClearInputKeys();
                                 }
@@ -808,6 +873,7 @@ void render_overlay() {
     if (g_menu_open) {
         ImGui::SetNextWindowSize(ImVec2(490.0f, 340.0f), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("HM2 Co-op Lobby (F8)", &g_menu_open)) {
+            if (core::localhost_only()) ImGui::TextUnformatted("LOCALHOST ONLY  |  127.0.0.1");
             ImGui::Text("Mod: %s (proto %u) | CRC32: 0x%08X", MOD_VERSION, NET_PROTO_VERSION, exe.crc32);
             if (gsnap.valid) {
                 ImGui::Text("Room: %d | View: (%.0f, %.0f) %.0fx%.0f | World: %u",
@@ -830,7 +896,7 @@ void render_overlay() {
 
             if (sess.role() == net::Role::None) {
                 ImGui::InputText("Nick", g_nick_buf, sizeof(g_nick_buf));
-                ImGui::InputText("Host IP", g_ip_buf, sizeof(g_ip_buf));
+                draw_host_ip();
                 ImGui::InputInt("Port", &g_port);
 
                 if (ImGui::Button("Host Game", ImVec2(150, 0))) {

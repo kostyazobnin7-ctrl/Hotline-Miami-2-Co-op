@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "game/tutorial.hpp"
 #include <string>
 #include <vector>
 
@@ -39,6 +40,7 @@ struct GameSnapshot {
     uint32_t    world_instance_count = 0;
     ViewInfo    view0{};
     PlayerState local_player{};
+    TutorialEncounter tutorial{};
 };
 
 void init_game_offsets(uintptr_t exe_base);

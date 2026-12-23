@@ -247,6 +247,12 @@ struct Worker {
                 session.start_session();
                 CHECK(session.session_started() && blocked(LobbyStartStatus::AlreadyStarted));
             }
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+            if (phase == 3) {
+                for (uint32_t n = 1; n <= 3; ++n)
+                    session.send_story_event({static_cast<uint8_t>(StoryEventType::PauseState), {}, n, 2, int(n % 2), 0});
+            }
+#endif
             CHECK(send(base + 3));
             if (phase == 2) CHECK(receive(base + 4)); // Last client packet before real silence.
 #ifdef HM2_LOOPBACK_LOSS_FIXTURE
@@ -302,6 +308,16 @@ struct Worker {
                 CHECK(wait_for(rebind) && now() - before > PEER_TIMEOUT_MS);
             } else if (phase >= 3) {
                 CHECK(until([&]{ return session.session_started(); }));
+#ifdef HM2_LOOPBACK_LOSS_FIXTURE
+                if (phase == 3) {
+                    StoryEventPayload event{};
+                    for (uint32_t n = 1; n <= 3; ++n) {
+                        CHECK(until([&]{return session.consume_pending_story_event(event);}));
+                        CHECK(event.seq == n && event.room_id == 2 && event.arg0 == int(n % 2));
+                    }
+                    CHECK(!session.consume_pending_story_event(event));
+                }
+#endif
                 CHECK(roster(phase) && send(base + 4) && receive(base + 5));
             }
 #ifdef HM2_LOOPBACK_LOSS_FIXTURE

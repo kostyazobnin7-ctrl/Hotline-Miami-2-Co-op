@@ -160,6 +160,7 @@ GameSnapshot read_game_snapshot() {
                 safe_read(cur + 0x60, dx);
                 safe_read(cur + 0x68, dy);
 
+                if (snap.room_id == 2) snap.tutorial.observe(obj18, par1c, dx, dy);
                 if (obj18 == OBJ_CAMERA) {
                     has_cam_obj = true;
                     cam_cx = static_cast<float>(dx);
@@ -448,7 +449,7 @@ int apply_world_doors(const std::vector<DoorState>& remote_doors) {
                 safe_read(cur + 0x60, dx);
                 safe_read(cur + 0x68, dy);
                 for (const auto& rd : remote_doors) {
-                    if (std::fabs(dx - rd.x) < 8.0 && std::fabs(dy - rd.y) < 8.0) {
+                    if (obj18 == rd.object_index && std::fabs(dx - rd.x) < 0.5 && std::fabs(dy - rd.y) < 0.5) {
                         uintptr_t st = 0;
                         safe_read(cur + 0x10, st);
                         if (st && write_gml_real(st, 0x28 + 13 * 16, static_cast<double>(rd.angle))) {

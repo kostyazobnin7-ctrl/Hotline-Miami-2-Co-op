@@ -169,6 +169,38 @@ int main() {
     std::printf("4-Player & LobbyFull check: %s\n", four_p_ok ? "OK" : "FAIL");
     if (!four_p_ok) ok = false;
 
+    // P2 and P3 operate separate doors during one host step. P4 is out of range.
+    net::PlayerStatePayload walker{};
+    walker.flags = 1;
+    walker.room_id = 2;
+    walker.tick = 41;
+    host.send_local_player_state(walker);
+    c4.send_local_player_state(walker);
+    walker.x = 194; walker.y = 470;
+    client.send_local_player_state(walker);
+    walker.x = 320; walker.y = 350;
+    c3.send_local_player_state(walker);
+    auto pump = [&] {
+        for (int i = 0; i < 6; ++i) {
+            host.update(now_ms()); client.update(now_ms()); c3.update(now_ms()); c4.update(now_ms());
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+    };
+    pump();
+    net::DoorsPayload doors{};
+    doors.room_id = 2; doors.count = 2;
+    doors.doors[0] = {192, 452, 33, 25};
+    doors.doors[1] = {320, 356, 65, 26};
+    client.send_doors(doors); c3.send_doors(doors);
+    doors.doors[0].angle = doors.doors[1].angle = 99;
+    c4.send_doors(doors);
+    pump();
+    net::DoorsPayload merged{};
+    const bool hinges = host.consume_pending_doors(merged) && merged.count == 2 &&
+        merged.doors[0].angle + merged.doors[1].angle == 98;
+    std::printf("Concurrent door ownership: %s\n", hinges ? "OK" : "FAIL");
+    if (!hinges) ok = false;
+
     // Stability: invalid/malformed packets + disconnect + reconnect
     net::UdpSocket fuzz_sock;
     fuzz_sock.open(0, true, 10, true);

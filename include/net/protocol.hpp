@@ -30,7 +30,8 @@ enum class MsgType : uint8_t {
     StoryEvent  = 13,
     SaveSync    = 14,
     SaveAck     = 15,
-    LobbyMask   = 16
+    LobbyMask   = 16,
+    ControlAck  = 17
 };
 
 enum class RejectReason : uint8_t {
@@ -87,6 +88,9 @@ struct RejectPayload {
 struct PingPongPayload {
     uint32_t timestamp_ms;
 };
+
+inline constexpr uint8_t TUTORIAL_DOWN = 0x10;
+inline constexpr uint8_t TUTORIAL_FINISHED = 0x20;
 
 struct PlayerStatePayload {
     uint8_t  player_id;
@@ -169,6 +173,19 @@ struct StoryEventPayload {
     int32_t  room_id;
     int32_t  arg0;
     int32_t  arg1;
+};
+
+// Scoped to a single connection, including when a player reuses a slot.
+struct ControlAck {
+    uint64_t generation;
+    uint32_t serial;
+};
+
+struct ControlFrame {
+    ControlAck id;
+    MsgType kind;
+    RoomFlowPayload room;
+    StoryEventPayload story;
 };
 
 struct SaveSyncPayload {

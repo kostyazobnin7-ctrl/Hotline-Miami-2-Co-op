@@ -143,3 +143,15 @@ set_target_properties(hm2_four_process_worker hm2_four_process_net_harness PROPE
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/four_process")
 add_test(NAME four_process_net COMMAND hm2_four_process_net_harness "$<TARGET_FILE:hm2_four_process_worker>")
 set_tests_properties(four_process_net PROPERTIES TIMEOUT 60)
+
+# Opt-in localhost policy and real loopback join/rejoin without the game or proxy.
+add_executable(hm2_localhost_mode_test tests/localhost_mode_test.cpp)
+target_link_libraries(hm2_localhost_mode_test PRIVATE hm2_net)
+set_target_properties(hm2_localhost_mode_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/localhost_mode")
+add_test(NAME localhost_mode COMMAND hm2_localhost_mode_test)
+set_tests_properties(localhost_mode PROPERTIES TIMEOUT 20)
+
+add_executable(hm2_tutorial_test tests/tutorial_test.cpp)
+target_include_directories(hm2_tutorial_test PRIVATE include)
+add_test(NAME tutorial_combat COMMAND hm2_tutorial_test)

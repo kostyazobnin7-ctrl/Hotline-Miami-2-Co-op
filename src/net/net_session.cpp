@@ -1,9 +1,11 @@
 #include "net/net_session.hpp"
+#include "net/localhost_mode.hpp"
 #include "diag/logger.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace hm2coop::net {
@@ -25,6 +27,7 @@ NetSession::~NetSession() {
 
 bool NetSession::start_host(uint16_t port, const std::string& nick, uint32_t exe_crc32, bool loopback_only) {
     stop();
+    if (!localhost_port_allowed(port, loopback_only)) return false;
     if (!sock_.open(port, false, 8, loopback_only)) {
         return false;
     }
@@ -49,6 +52,10 @@ bool NetSession::start_host(uint16_t port, const std::string& nick, uint32_t exe
 
 bool NetSession::start_client(const std::string& host_ip, uint16_t port, const std::string& nick, uint32_t exe_crc32, bool loopback_only) {
     stop();
+    if (!localhost_target_allowed(host_ip, loopback_only) || !localhost_port_allowed(port, loopback_only)) {
+        HM2_LOG_ERR("NET", "Localhost requires 127.0.0.1 and port 1024 to 65527");
+        return false;
+    }
     if (!Endpoint::parse(host_ip, port, host_ep_)) {
         HM2_LOG_ERR("NET", "Invalid host IP: " + host_ip);
         return false;
@@ -96,10 +103,11 @@ void NetSession::stop() {
     }
     std::lock_guard<std::mutex> lk(flow_mtx_);
     has_host_room_flow_ = false;
-    has_pending_room_flow_ = false;
-    last_recv_flow_seq_ = 0;
+    inbox_.clear();
+    outbox_ = {};
+    received_serial_ = 0;
+    own_sample_ = {};
     has_pending_doors_ = false;
-    has_pending_story_ = false;
 }
 
 void NetSession::send_raw(const Endpoint& dst, MsgType type, const void* payload, size_t plen) {
@@ -170,6 +178,7 @@ void NetSession::update(uint32_t now_ms) {
                 broadcast_lobby_state();
                 continue;
             }
+            flush_control(i, now_ms);
             if (p.last_ping_sent_ms == 0 || now_ms - p.last_ping_sent_ms >= PING_INTERVAL_MS) {
                 PingPongPayload pp{now_ms};
                 send_raw(p.ep, MsgType::Ping, &pp, sizeof(pp));
@@ -187,6 +196,7 @@ void NetSession::send_local_player_state(const PlayerStatePayload& st) {
     if (state_ != ConnectionState::Connected) return;
     PlayerStatePayload out = st;
     out.player_id = local_id_;
+    own_sample_ = out;
     if (role_ == Role::Client) {
         send_raw(host_ep_, MsgType::PlayerState, &out, sizeof(out));
     } else if (role_ == Role::Host) {
@@ -231,9 +241,11 @@ void NetSession::handle_packet(const Endpoint& src, const uint8_t* data, size_t 
         case MsgType::Pong:        handle_pong(src, payload, plen, now_ms); break;
         case MsgType::Leave:       handle_leave(src); break;
         case MsgType::PlayerState: handle_player_state(src, payload, plen, now_ms); break;
-        case MsgType::RoomFlow:    handle_room_flow(src, payload, plen, now_ms); break;
+        case MsgType::RoomFlow:
+        case MsgType::StoryEvent:
+        case MsgType::ControlAck: receive_control(src, type, payload, plen, now_ms); break;
         case MsgType::Doors:       handle_doors(src, payload, plen, now_ms); break;
-        case MsgType::StoryEvent:  handle_story_event(src, payload, plen, now_ms); break;
+
         case MsgType::SaveSync:    handle_save_sync(src, payload, plen, now_ms); break;
         case MsgType::SaveAck:     handle_save_ack(src, payload, plen, now_ms); break;
         default: break;
@@ -294,8 +306,9 @@ void NetSession::handle_hello(const Endpoint& src, const PacketHeader& hdr, cons
             broadcast_lobby_state();
             {
                 std::lock_guard<std::mutex> lk(flow_mtx_);
-                if (has_host_room_flow_) {
-                    send_raw(src, MsgType::RoomFlow, &latest_host_room_flow_, sizeof(latest_host_room_flow_));
+                outbox_[i] = {};
+                if (has_host_room_flow_ && level_plan_ != LevelPlan::NativeMenu) {
+                    enqueue_control(i, {{}, MsgType::RoomFlow, latest_host_room_flow_, {}});
                 }
             }
             return;
@@ -393,6 +406,7 @@ void NetSession::handle_player_state(const Endpoint& src, const uint8_t* payload
 
     if (role_ == Role::Host) {
         st.player_id = static_cast<uint8_t>(idx);
+        peers_[idx].sample_ms = now_ms;
         peers_[idx].has_state = true;
         peers_[idx].last_state = st;
         // Relay to other clients
@@ -404,6 +418,7 @@ void NetSession::handle_player_state(const Endpoint& src, const uint8_t* payload
     } else {
         if (st.player_id < MAX_PLAYERS) {
             peers_[st.player_id].occupied = true;
+            peers_[st.player_id].sample_ms = now_ms;
             peers_[st.player_id].has_state = true;
             peers_[st.player_id].last_state = st;
         }
@@ -570,51 +585,111 @@ void NetSession::handle_start(const Endpoint& src, const uint8_t* payload, size_
     HM2_LOG_INFO("NET", "Session started by host (room=" + std::to_string(sp.room_id) + ")");
 }
 
+// One outstanding command per connection. A slow client cannot delay another.
+void NetSession::enqueue_control(size_t slot, ControlFrame frame) {
+    auto& box = outbox_[slot];
+    if (box.queue.size() >= 128) {
+        HM2_LOG_WARN("NET", "Control backlog exceeded for slot " + std::to_string(slot));
+        send_raw(peers_[slot].ep, MsgType::Leave);
+        peers_[slot] = PeerSlot{};
+        box = {};
+        return;
+    }
+    frame.id = {peers_[slot].lobby_generation, ++box.serial};
+    box.queue.push_back(frame);
+}
+
+void NetSession::flush_control(size_t slot, uint32_t now) {
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    auto& box = outbox_[slot];
+    if (box.queue.empty() || (box.sent && now - box.sent_at < 150)) return;
+    const auto& frame = box.queue.front();
+    send_raw(peers_[slot].ep, frame.kind, &frame, sizeof(frame));
+    box.sent = true;
+    box.sent_at = now;
+}
+
+void NetSession::receive_control(const Endpoint& src, MsgType type, const uint8_t* payload,
+                                 size_t len, uint32_t now) {
+    if (state_ != ConnectionState::Connected) return;
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    if (type == MsgType::ControlAck) {
+        if (role_ != Role::Host || len != sizeof(ControlAck)) return;
+        const int i = find_peer_by_endpoint(src);
+        if (i <= 0) return;
+        ControlAck ack{};
+        std::memcpy(&ack, payload, len);
+        auto& box = outbox_[i];
+        if (!box.sent || box.queue.empty() || ack.generation != peers_[i].lobby_generation ||
+            ack.serial != box.queue.front().id.serial) return;
+        peers_[i].last_recv_ms = now;
+        box.queue.pop_front();
+        box.sent = false;
+        return;
+    }
+    if (role_ != Role::Client || !(src == host_ep_) || len != sizeof(ControlFrame)) return;
+    ControlFrame frame{};
+    std::memcpy(&frame, payload, len);
+    if (frame.id.generation != lobby_generation_ || frame.kind != type) return;
+    if (frame.id.serial == received_serial_ + 1u) {
+        if (inbox_.size() >= 128) return;
+        inbox_.push_back(frame);
+        received_serial_ = frame.id.serial;
+    } else if (frame.id.serial != received_serial_) {
+        return;
+    }
+    // A duplicate means the previous acknowledgement may have been lost.
+    peers_[0].last_recv_ms = now;
+    send_raw(host_ep_, MsgType::ControlAck, &frame.id, sizeof(frame.id));
+}
+
 void NetSession::send_room_flow(const RoomFlowPayload& rf) {
-    if (role_ != Role::Host || state_ != ConnectionState::Connected) return;
-    {
-        std::lock_guard<std::mutex> lk(flow_mtx_);
-        latest_host_room_flow_ = rf;
-        has_host_room_flow_ = true;
-    }
-    for (size_t i = 1; i < peers_.size(); ++i) {
-        if (peers_[i].occupied) {
-            send_raw(peers_[i].ep, MsgType::RoomFlow, &rf, sizeof(rf));
-        }
-    }
+    if (role_ != Role::Host || state_ != ConnectionState::Connected || level_plan_ == LevelPlan::NativeMenu) return;
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    latest_host_room_flow_ = rf;
+    has_host_room_flow_ = true;
+    for (size_t i = 1; i < peers_.size(); ++i)
+        if (peers_[i].occupied) enqueue_control(i, {{}, MsgType::RoomFlow, rf, {}});
 }
 
 bool NetSession::consume_pending_room_flow(RoomFlowPayload& out) {
     std::lock_guard<std::mutex> lk(flow_mtx_);
-    if (!has_pending_room_flow_) return false;
-    out = pending_room_flow_;
-    has_pending_room_flow_ = false;
+    if (inbox_.empty() || inbox_.front().kind != MsgType::RoomFlow) return false;
+    out = inbox_.front().room;
+    inbox_.pop_front();
     return true;
 }
 
-void NetSession::handle_room_flow(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
-    if (role_ != Role::Client || !(src == host_ep_) || plen < sizeof(RoomFlowPayload)) return;
-    RoomFlowPayload rf{};
-    std::memcpy(&rf, payload, sizeof(rf));
-    peers_[0].last_recv_ms = now_ms;
-    std::lock_guard<std::mutex> lk(flow_mtx_);
-    if (rf.flow_seq > last_recv_flow_seq_ || rf.flow_seq == 0) {
-        last_recv_flow_seq_ = rf.flow_seq;
-        pending_room_flow_ = rf;
-        has_pending_room_flow_ = true;
+// A nearby player drives the hinge. Distant doors stay with the host.
+// Slot order resolves ties identically across all processes.
+uint8_t NetSession::door_owner(int32_t room, const DoorNetEntry& door) const {
+    uint8_t owner = 0;
+    float best = 54.f * 54.f;
+    for (uint8_t i = 0; i < peers_.size(); ++i) {
+        const auto& peer = peers_[i];
+        if (!peer.occupied || (i != local_id_ && !peer.has_state)) continue;
+        const auto& sample = i == local_id_ ? own_sample_ : peer.last_state;
+        if (!(sample.flags & 1) || sample.room_id != uint32_t(room)) continue;
+        const float dx = door.x - sample.x, dy = door.y - sample.y;
+        const float d = dx * dx + dy * dy;
+        if (d < best) { best = d; owner = i; }
     }
+    return owner;
 }
 
 void NetSession::send_doors(const DoorsPayload& dp) {
-    if (state_ != ConnectionState::Connected) return;
+    if (state_ != ConnectionState::Connected || dp.count > MAX_SYNC_DOORS) return;
     if (role_ == Role::Client) {
-        send_raw(host_ep_, MsgType::Doors, &dp, sizeof(dp));
+        if (!session_started_) return;
+        DoorsPayload local{};
+        local.room_id = dp.room_id;
+        for (uint32_t n = 0; n < dp.count; ++n)
+            if (door_owner(dp.room_id, dp.doors[n]) == local_id_)
+                local.doors[local.count++] = dp.doors[n];
+        if (local.count) send_raw(host_ep_, MsgType::Doors, &local, sizeof(local));
     } else if (role_ == Role::Host) {
-        for (size_t i = 1; i < peers_.size(); ++i) {
-            if (peers_[i].occupied) {
-                send_raw(peers_[i].ep, MsgType::Doors, &dp, sizeof(dp));
-            }
-        }
+        for (size_t i = 1; i < peers_.size(); ++i)
+            if (peers_[i].occupied) send_raw(peers_[i].ep, MsgType::Doors, &dp, sizeof(dp));
     }
 }
 
@@ -627,67 +702,51 @@ bool NetSession::consume_pending_doors(DoorsPayload& out) {
 }
 
 void NetSession::handle_doors(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
-    if (plen < sizeof(DoorsPayload)) return;
-    int idx = find_peer_by_endpoint(src);
-    if (idx < 0) return;
-    peers_[idx].last_recv_ms = now_ms;
+    if (plen != sizeof(DoorsPayload) || state_ != ConnectionState::Connected) return;
+    const int idx = find_peer_by_endpoint(src);
+    if (idx < 0 || (role_ == Role::Host && !session_started_)) return;
     DoorsPayload dp{};
     std::memcpy(&dp, payload, sizeof(dp));
-    if (dp.count > MAX_SYNC_DOORS) dp.count = MAX_SYNC_DOORS;
-    {
-        std::lock_guard<std::mutex> lk(flow_mtx_);
-        pending_doors_ = dp;
-        has_pending_doors_ = true;
-    }
-    if (role_ == Role::Host) {
-        for (size_t i = 1; i < peers_.size(); ++i) {
-            if (i != static_cast<size_t>(idx) && peers_[i].occupied) {
-                send_raw(peers_[i].ep, MsgType::Doors, &dp, sizeof(dp));
-            }
+    if (dp.count > MAX_SYNC_DOORS || dp.room_id <= 0) return;
+    if (role_ == Role::Host && own_sample_.room_id != uint32_t(dp.room_id)) return;
+    peers_[idx].last_recv_ms = now_ms;
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    for (uint32_t i = 0; i < dp.count; ++i) {
+        const auto& d = dp.doors[i];
+        if (!std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.angle) ||
+            std::fabs(d.angle) > 3600.f) continue;
+        const auto owner = door_owner(dp.room_id, d);
+        if (role_ == Role::Host ? owner != idx : (session_started_ && owner == local_id_)) continue;
+        if (!has_pending_doors_ || pending_doors_.room_id != dp.room_id) {
+            pending_doors_ = {};
+            pending_doors_.room_id = dp.room_id;
         }
+        // Merge different clients' doors until the next engine step.
+        uint32_t k = 0;
+        for (; k < pending_doors_.count; ++k) {
+            const auto& old = pending_doors_.doors[k];
+            if (old.object_index == d.object_index && old.x == d.x && old.y == d.y) break;
+        }
+        if (k == MAX_SYNC_DOORS) continue;
+        pending_doors_.doors[k] = d;
+        if (k == pending_doors_.count) ++pending_doors_.count;
+        has_pending_doors_ = true;
     }
 }
 
 void NetSession::send_story_event(const StoryEventPayload& ev) {
-    if (state_ != ConnectionState::Connected) return;
-    if (role_ == Role::Client) {
-        send_raw(host_ep_, MsgType::StoryEvent, &ev, sizeof(ev));
-    } else if (role_ == Role::Host) {
-        for (size_t i = 1; i < peers_.size(); ++i) {
-            if (peers_[i].occupied) {
-                send_raw(peers_[i].ep, MsgType::StoryEvent, &ev, sizeof(ev));
-            }
-        }
-    }
+    if (state_ != ConnectionState::Connected || role_ != Role::Host) return;
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    for (size_t i = 1; i < peers_.size(); ++i)
+        if (peers_[i].occupied) enqueue_control(i, {{}, MsgType::StoryEvent, {}, ev});
 }
 
 bool NetSession::consume_pending_story_event(StoryEventPayload& out) {
     std::lock_guard<std::mutex> lk(flow_mtx_);
-    if (!has_pending_story_) return false;
-    out = pending_story_;
-    has_pending_story_ = false;
+    if (inbox_.empty() || inbox_.front().kind != MsgType::StoryEvent) return false;
+    out = inbox_.front().story;
+    inbox_.pop_front();
     return true;
-}
-
-void NetSession::handle_story_event(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
-    if (plen < sizeof(StoryEventPayload)) return;
-    int idx = find_peer_by_endpoint(src);
-    if (idx < 0) return;
-    peers_[idx].last_recv_ms = now_ms;
-    StoryEventPayload ev{};
-    std::memcpy(&ev, payload, sizeof(ev));
-    {
-        std::lock_guard<std::mutex> lk(flow_mtx_);
-        pending_story_ = ev;
-        has_pending_story_ = true;
-    }
-    if (role_ == Role::Host) {
-        for (size_t i = 1; i < peers_.size(); ++i) {
-            if (i != static_cast<size_t>(idx) && peers_[i].occupied) {
-                send_raw(peers_[i].ep, MsgType::StoryEvent, &ev, sizeof(ev));
-            }
-        }
-    }
 }
 
 void NetSession::send_save_sync(const std::vector<uint8_t>& data, uint32_t crc32) {

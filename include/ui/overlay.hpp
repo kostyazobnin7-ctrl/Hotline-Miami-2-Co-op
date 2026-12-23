@@ -13,6 +13,7 @@ void on_device_reset();
 void render_overlay();
 bool is_menu_open();
 void set_menu_open(bool open);
+void test_click(bool down);
 void inject_raw_key(uint16_t vk, bool down);
 uint8_t get_selected_skin();
 uint8_t get_lobby_mask_choice();

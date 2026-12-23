@@ -38,6 +38,7 @@ private:
     static constexpr uintptr_t INVALID_HANDLE_VAL = ~static_cast<uintptr_t>(0);
     uintptr_t sock_ = INVALID_HANDLE_VAL;
     uint16_t local_port_ = 0;
+    bool loopback_only_ = false;
 };
 
 } // namespace hm2coop::net

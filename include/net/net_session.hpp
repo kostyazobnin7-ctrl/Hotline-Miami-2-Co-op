@@ -4,6 +4,7 @@
 #include "net/udp_socket.hpp"
 
 #include <array>
+#include <deque>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -42,6 +43,7 @@ struct PeerSlot {
     uint64_t    lobby_generation = 0;
     uint64_t    lobby_request = 0;
     uint32_t    last_mask_seq = 0;
+    uint32_t    sample_ms = 0;
     bool        has_state = false;
     PlayerStatePayload last_state{};
 };
@@ -103,9 +105,9 @@ private:
     void handle_lobby_mask(const Endpoint& src, uint32_t seq, const uint8_t* payload, size_t plen);
     void handle_ready(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void handle_start(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
-    void handle_room_flow(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
+
     void handle_doors(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
-    void handle_story_event(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
+
     void handle_save_sync(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void handle_save_ack(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void broadcast_lobby_state();
@@ -142,14 +144,24 @@ private:
     std::mutex flow_mtx_;
     bool has_host_room_flow_ = false;
     RoomFlowPayload latest_host_room_flow_{};
-    bool has_pending_room_flow_ = false;
-    RoomFlowPayload pending_room_flow_{};
-    uint32_t last_recv_flow_seq_ = 0;
+    struct Outbox {
+        std::deque<ControlFrame> queue;
+        uint32_t serial = 0;
+        uint32_t sent_at = 0;
+        bool sent = false;
+    };
+    std::array<Outbox, MAX_PLAYERS> outbox_{};
+    std::deque<ControlFrame> inbox_;
+    uint32_t received_serial_ = 0;
+    void enqueue_control(size_t slot, ControlFrame frame);
+    void flush_control(size_t slot, uint32_t now);
+    void receive_control(const Endpoint&, MsgType, const uint8_t*, size_t, uint32_t);
 
+    PlayerStatePayload own_sample_{};
+    uint8_t door_owner(int32_t room, const DoorNetEntry& door) const;
     bool has_pending_doors_ = false;
     DoorsPayload pending_doors_{};
-    bool has_pending_story_ = false;
-    StoryEventPayload pending_story_{};
+
 
     std::vector<uint8_t> recv_save_buf_;
     uint32_t recv_save_total_ = 0;
