@@ -15,9 +15,15 @@ bool is_menu_open();
 void set_menu_open(bool open);
 void test_click(bool down);
 void inject_raw_mouse_button(int button, bool down); // 0=left, 1=right, 2=middle
+void inject_cursor_at(int client_x, int client_y);    // move OS cursor to client px (QA)
+void inject_sdl_mouse_button(int button, bool down); // enqueue SDL2 mouse button event (QA)
+void inject_sdl_mouse_button_at(int button, bool down, int x, int y); // absolute client coords
+void inject_sdl_mouse_move(int dx, int dy);          // enqueue SDL2 relative mouse motion (QA)
+void inject_sdl_mouse_move_to(int x, int y);         // enqueue SDL2 absolute mouse motion (QA)
 void inject_os_click(int client_x, int client_y, int button, int hold_frames); // real OS click at client px
 void get_focus_debug(int& has_focus, int& foreground, int& mouse_blocked, int& kb_blocked, int& cursor_x, int& cursor_y);
-void force_foreground(); // async: bring game window to foreground from a worker thread
+void force_foreground();
+void wake_window_focus();                            // QA: replay activation messages // async: bring game window to foreground from a worker thread
 void inject_raw_mouse_wheel(int notches); // +up / -down, each notch 120
 void get_fake_raw_stats(uint32_t& kb_reads, uint32_t& mouse_reads);
 void inject_raw_key(uint16_t vk, bool down);

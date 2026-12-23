@@ -174,7 +174,10 @@ void release_game_mouse() {
     if (GetCapture() == g_hwnd) ReleaseCapture();
 }
 void refresh_input_capture() {
-    bool keyboard = !g_has_focus || g_coop_screen != CoopScreen::Closed;
+    // QA autotest runs in Sandboxie where the game window may never become the OS
+    // foreground window; do not let that gate block synthetic input under test.
+    const bool qa_bypass = core::local_autotest();
+    bool keyboard = (!g_has_focus && !qa_bypass) || g_coop_screen != CoopScreen::Closed;
     bool mouse = keyboard;
     if (g_initialized && (g_menu_open || core::is_in_main_menu())) {
         keyboard |= ImGui::GetIO().WantCaptureKeyboard;
@@ -391,6 +394,138 @@ void get_focus_debug(int& has_focus, int& foreground, int& mouse_blocked, int& k
     cursor_y = pt.y;
 }
 
+namespace {
+using fn_SDL_PushEvent = int(__cdecl*)(void*);
+using fn_SDL_GetFocus = void*(__cdecl*)();
+using fn_SDL_GetWindowID = uint32_t(__cdecl*)(void*);
+using fn_SDL_GetWindowFromID = void*(__cdecl*)(uint32_t);
+using fn_SDL_GetWindowWMInfo = int(__cdecl*)(void*, void*);
+using fn_SDL_GetVersion = void(__cdecl*)(void*);
+fn_SDL_PushEvent get_sdl_push_event() {
+    static fn_SDL_PushEvent fn = []() -> fn_SDL_PushEvent {
+        HMODULE sdl = GetModuleHandleA("SDL2.dll");
+        return sdl ? reinterpret_cast<fn_SDL_PushEvent>(GetProcAddress(sdl, "SDL_PushEvent")) : nullptr;
+    }();
+    return fn;
+}
+template <typename T> T sdl_proc(const char* name) {
+    HMODULE sdl = GetModuleHandleA("SDL2.dll");
+    return sdl ? reinterpret_cast<T>(GetProcAddress(sdl, name)) : nullptr;
+}
+uint32_t get_sdl_window_id() {
+    static fn_SDL_GetFocus get_mouse = sdl_proc<fn_SDL_GetFocus>("SDL_GetMouseFocus");
+    static fn_SDL_GetFocus get_kb = sdl_proc<fn_SDL_GetFocus>("SDL_GetKeyboardFocus");
+    static fn_SDL_GetWindowID get_id = sdl_proc<fn_SDL_GetWindowID>("SDL_GetWindowID");
+    static fn_SDL_GetWindowFromID from_id = sdl_proc<fn_SDL_GetWindowFromID>("SDL_GetWindowFromID");
+    static fn_SDL_GetWindowWMInfo wm_info = sdl_proc<fn_SDL_GetWindowWMInfo>("SDL_GetWindowWMInfo");
+    static fn_SDL_GetVersion get_ver = sdl_proc<fn_SDL_GetVersion>("SDL_GetVersion");
+    if (!get_id) return 0;
+    void* w = get_mouse ? get_mouse() : nullptr;
+    if (!w && get_kb) w = get_kb();
+    if (w) return get_id(w);
+    if (from_id && wm_info && get_ver && g_hwnd) {
+        struct SdlVersion { uint8_t major, minor, patch; } ver{};
+        get_ver(&ver);
+        for (uint32_t id = 1; id <= 32; ++id) {
+            void* win = from_id(id);
+            if (!win) continue;
+            uint8_t buf[160]{};
+            buf[0] = ver.major; buf[1] = ver.minor; buf[2] = ver.patch;
+            if (!wm_info(win, buf)) continue;
+            void* hwnd = nullptr;
+            uint32_t subsys = 0;
+            std::memcpy(&subsys, buf + 4, 4);
+            std::memcpy(&hwnd, buf + 8, sizeof(hwnd));
+            if (subsys == 2 && hwnd == g_hwnd) return id;
+        }
+    }
+    return 0;
+}
+
+// SDL2 SDL_Event is a 56-byte union. Common fields start at 0 (type u32) and
+// 4 (timestamp u32); event-specific fields follow in the first union member.
+struct SdlEventBytes {
+    uint8_t b[56];
+    template <typename T> void put(size_t off, T v) { std::memcpy(b + off, &v, sizeof(T)); }
+};
+
+void push_sdl_mouse_button(int button, bool down, int x, int y) {
+    fn_SDL_PushEvent push = get_sdl_push_event();
+    if (!push) return;
+    SdlEventBytes ev{};
+    const uint32_t win_id = get_sdl_window_id();
+    ev.put<uint32_t>(0, down ? 0x401u : 0x402u); // SDL_MOUSEBUTTONDOWN / UP
+    ev.put<uint32_t>(4, static_cast<uint32_t>(GetTickCount64()));
+    ev.put<uint32_t>(8, win_id);  // windowID
+    ev.put<uint32_t>(12, 0); // which (mouse instance)
+    const uint8_t sdl_button = button == 0 ? 1 : (button == 2 ? 2 : 3);
+    ev.b[16] = sdl_button;       // button
+    ev.b[17] = down ? 1 : 0;     // state (SDL_PRESSED=1, SDL_RELEASED=0)
+    ev.b[18] = down ? 1 : 0;     // clicks
+    if (x < 0 || y < 0) {
+        x = 416; y = 240;
+        if (g_hwnd) {
+            POINT pt{};
+            if (GetCursorPos(&pt) && ScreenToClient(g_hwnd, &pt)) { x = pt.x; y = pt.y; }
+        }
+    }
+    ev.put<int32_t>(20, x); // x
+    ev.put<int32_t>(24, y); // y
+    const int ret = push(ev.b);
+    static std::atomic<int> first_logged{0};
+    if (first_logged.fetch_add(1) == 0) {
+        HM2_LOG_INFO("UI", "SDL_PushEvent mouse button ret=" + std::to_string(ret) +
+                     " win=" + std::to_string(win_id) + " btn=" + std::to_string(sdl_button) +
+                     " down=" + (down ? "1" : "0") + " at=(" + std::to_string(x) + "," + std::to_string(y) + ")");
+    }
+}
+
+// SDL_MouseMotionEvent: type 0, ts 4, windowID 8, which 12, state 16, x 20, y 24, xrel 28, yrel 32.
+void push_sdl_mouse_move(int dx, int dy, int x, int y) {
+    fn_SDL_PushEvent push = get_sdl_push_event();
+    if (!push) return;
+    SdlEventBytes ev{};
+    const uint32_t win_id = get_sdl_window_id();
+    ev.put<uint32_t>(0, 0x400u); // SDL_MOUSEMOTION
+    ev.put<uint32_t>(4, static_cast<uint32_t>(GetTickCount64()));
+    ev.put<uint32_t>(8, win_id);
+    ev.put<uint32_t>(12, 0);
+    ev.put<uint32_t>(16, 0); // state
+    if (x < 0 || y < 0) {
+        x = 416; y = 240;
+        if (g_hwnd) {
+            POINT pt{};
+            if (GetCursorPos(&pt) && ScreenToClient(g_hwnd, &pt)) { x = pt.x; y = pt.y; }
+        }
+    }
+    ev.put<int32_t>(20, x);
+    ev.put<int32_t>(24, y);
+    ev.put<int32_t>(28, dx);
+    ev.put<int32_t>(32, dy);
+    push(ev.b);
+}
+} // namespace
+
+void inject_sdl_mouse_button(int button, bool down) {
+    if (!core::local_autotest() || !g_hwnd || button < 0 || button > 2) return;
+    push_sdl_mouse_button(button, down, -1, -1);
+}
+
+void inject_sdl_mouse_button_at(int button, bool down, int x, int y) {
+    if (!core::local_autotest() || !g_hwnd || button < 0 || button > 2) return;
+    push_sdl_mouse_button(button, down, x, y);
+}
+
+void inject_sdl_mouse_move(int dx, int dy) {
+    if (!core::local_autotest() || !g_hwnd) return;
+    push_sdl_mouse_move(dx, dy, -1, -1);
+}
+
+void inject_sdl_mouse_move_to(int x, int y) {
+    if (!core::local_autotest() || !g_hwnd) return;
+    push_sdl_mouse_move(0, 0, x, y);
+}
+
 void inject_os_click(int client_x, int client_y, int button, int hold_frames) {
     if (!core::local_autotest() || !g_hwnd || button < 0 || button > 2) return;
     static constexpr DWORD kOsDown[3] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN,
@@ -430,6 +565,18 @@ void force_foreground() {
     }).detach();
 }
 
+void wake_window_focus() {
+    if (!g_hwnd || !core::local_autotest()) return;
+    // Sandboxie may never hand the window OS focus; replay the activation messages
+    // so the game's own window proc marks itself active/focused. Post (never Send):
+    // synchronous activation messages can deadlock the Present thread.
+    PostMessageW(g_hwnd, WM_ACTIVATEAPP, TRUE, 0);
+    PostMessageW(g_hwnd, WM_NCACTIVATE, TRUE, 0);
+    PostMessageW(g_hwnd, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
+    PostMessageW(g_hwnd, WM_SETFOCUS, 0, 0);
+    HM2_LOG_INFO("UI", "wake_window_focus posted");
+}
+
 void get_fake_raw_stats(uint32_t& kb_reads, uint32_t& mouse_reads) {
     kb_reads = g_fake_kb_reads.load();
     mouse_reads = g_fake_mouse_reads.load();
@@ -452,18 +599,32 @@ void inject_raw_mouse_button(int button, bool down) {
     g_fake_raw_data.data.mouse.usButtonFlags = down ? kRawDown[button] : kRawUp[button];
     CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
     // SDL2 drops window-level mouse buttons until the window really has mouse focus
-    // and OS input, so synthesize a genuine OS mouse event over the client area.
-    if (down) {
-        RECT rc{};
-        GetClientRect(g_hwnd, &rc);
-        POINT pt{(rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2};
-        ClientToScreen(g_hwnd, &pt);
-        SetCursorPos(pt.x, pt.y);
-    }
+    // and OS input, so also synthesize a genuine OS mouse event.
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = down ? kOsDown[button] : kOsUp[button];
     SendInput(1, &in, sizeof(in));
+}
+
+void inject_cursor_at(int client_x, int client_y) {
+    if (!core::local_autotest() || !g_hwnd) return;
+    RECT rc{}, wr{};
+    GetClientRect(g_hwnd, &rc);
+    GetWindowRect(g_hwnd, &wr);
+    POINT pt{client_x, client_y};
+    ClientToScreen(g_hwnd, &pt);
+    SetCursorPos(pt.x, pt.y);
+    POINT cur{};
+    GetCursorPos(&cur);
+    HM2_LOG_INFO("UI", "cursorat client=(" + std::to_string(client_x) + "," + std::to_string(client_y) +
+                       ") screen=(" + std::to_string(pt.x) + "," + std::to_string(pt.y) +
+                       ") cur=(" + std::to_string(cur.x) + "," + std::to_string(cur.y) +
+                       ") clientrect=(" + std::to_string(rc.right - rc.left) + "x" + std::to_string(rc.bottom - rc.top) +
+                       ") winrect=(" + std::to_string(wr.left) + "," + std::to_string(wr.top) + "," +
+                       std::to_string(wr.right) + "," + std::to_string(wr.bottom) + ")");
+    // Feed the window proc a real mouse-move message at the new client position so
+    // the game's pointer state updates even without OS mouse focus.
+    PostMessageW(g_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(client_x, client_y));
 }
 
 void test_click(bool down) {

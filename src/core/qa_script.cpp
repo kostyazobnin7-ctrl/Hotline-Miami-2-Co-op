@@ -48,7 +48,7 @@ float g_walk_tx = 0.0f, g_walk_ty = 0.0f;
 int g_walk_left = 0;
 uint8_t g_walk_held = 0; // bit0=A bit1=D bit2=W bit3=S
 std::vector<PendingKeyRelease> g_key_releases;
-struct PendingClickRelease { int button; int frames_left; };
+struct PendingClickRelease { int button; int frames_left; bool sdl; int x; int y; };
 std::vector<PendingClickRelease> g_click_releases;
 std::function<void(const std::string&)> g_shot_cb;
 
@@ -177,7 +177,14 @@ void process_timed_releases() {
     }
     for (size_t i = 0; i < g_click_releases.size();) {
         if (--g_click_releases[i].frames_left <= 0) {
-            ui::inject_raw_mouse_button(g_click_releases[i].button, false);
+            if (g_click_releases[i].sdl) {
+                if (g_click_releases[i].x >= 0)
+                    ui::inject_sdl_mouse_button_at(g_click_releases[i].button, false, g_click_releases[i].x, g_click_releases[i].y);
+                else
+                    ui::inject_sdl_mouse_button(g_click_releases[i].button, false);
+            } else {
+                ui::inject_raw_mouse_button(g_click_releases[i].button, false);
+            }
             g_click_releases.erase(g_click_releases.begin() + static_cast<long>(i));
         } else {
             ++i;
@@ -318,8 +325,16 @@ void run_script_tick(int frame_counter) {
         } else if (op == "releaseall") {
             for (const auto& r : g_key_releases) ui::inject_raw_key(r.vk, false);
             g_key_releases.clear();
-            for (size_t i = 0; i < g_click_releases.size(); ++i)
-                ui::inject_raw_mouse_button(g_click_releases[i].button, false);
+            for (size_t i = 0; i < g_click_releases.size(); ++i) {
+                if (g_click_releases[i].sdl) {
+                    if (g_click_releases[i].x >= 0)
+                        ui::inject_sdl_mouse_button_at(g_click_releases[i].button, false, g_click_releases[i].x, g_click_releases[i].y);
+                    else
+                        ui::inject_sdl_mouse_button(g_click_releases[i].button, false);
+                } else {
+                    ui::inject_raw_mouse_button(g_click_releases[i].button, false);
+                }
+            }
             g_click_releases.clear();
             ++g_pc;
         } else if (op == "click" || op == "rclick" || op == "mclick") {
@@ -332,7 +347,37 @@ void run_script_tick(int frame_counter) {
             const int hold = ins.args.empty() ? 2 : std::atoi(ins.args[0].c_str());
             const int button = op == "rclicktap" ? 1 : (op == "mclicktap" ? 2 : 0);
             ui::inject_raw_mouse_button(button, true);
-            g_click_releases.push_back({button, hold < 1 ? 1 : hold});
+            g_click_releases.push_back({button, hold < 1 ? 1 : hold, false, -1, -1});
+            ++g_pc;
+        } else if (op == "sdlclicktap" || op == "sdlrclicktap" || op == "sdlmclicktap") {
+            const int hold = ins.args.empty() ? 2 : std::atoi(ins.args[0].c_str());
+            const int button = op == "sdlrclicktap" ? 1 : (op == "sdlmclicktap" ? 2 : 0);
+            ui::inject_sdl_mouse_button(button, true);
+            g_click_releases.push_back({button, hold < 1 ? 1 : hold, true, -1, -1});
+            ++g_pc;
+        } else if (op == "sdlclickat") {
+            if (ins.args.size() >= 2) {
+                const int x = std::atoi(ins.args[0].c_str());
+                const int y = std::atoi(ins.args[1].c_str());
+                const int button = (ins.args.size() > 2 && lower(ins.args[2]) == "right") ? 1 : 0;
+                const int hold = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 2;
+                ui::inject_sdl_mouse_move_to(x, y);
+                ui::inject_sdl_mouse_button_at(button, true, x, y);
+                g_click_releases.push_back({button, hold < 1 ? 1 : hold, true, x, y});
+                char b[96];
+                std::snprintf(b, sizeof(b), "sdlclickat (%d,%d) %s", x, y, button ? "right" : "left");
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "sdlmousemove_at") {
+            if (ins.args.size() >= 2) {
+                ui::inject_sdl_mouse_move_to(std::atoi(ins.args[0].c_str()), std::atoi(ins.args[1].c_str()));
+            }
+            ++g_pc;
+        } else if (op == "sdlmousemove") {
+            const int dx = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : 0;
+            const int dy = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 0;
+            ui::inject_sdl_mouse_move(dx, dy);
             ++g_pc;
         } else if (op == "wheel") {
             if (!ins.args.empty()) {
@@ -349,6 +394,20 @@ void run_script_tick(int frame_counter) {
         } else if (op == "forcefocus") {
             ui::force_foreground();
             qa_log("forcefocus requested");
+            ++g_pc;
+        } else if (op == "wakewindow") {
+            ui::wake_window_focus();
+            qa_log("wakewindow requested");
+            ++g_pc;
+        } else if (op == "cursorat") {
+            if (ins.args.size() >= 2) {
+                const int x = std::atoi(ins.args[0].c_str());
+                const int y = std::atoi(ins.args[1].c_str());
+                ui::inject_cursor_at(x, y);
+                char b[64];
+                std::snprintf(b, sizeof(b), "cursorat (%d,%d)", x, y);
+                qa_log(b);
+            }
             ++g_pc;
         } else if (op == "clickat") {
             if (ins.args.size() >= 2) {

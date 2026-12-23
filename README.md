@@ -8,7 +8,7 @@
 Неофициальный фанатский мод кооперативного прохождения **Hotline Miami 2: Wrong Number** для 2–4 игроков.
 Мод работает как прокси-загрузчик `winmm.dll` рядом с оригинальным `HotlineMiami2.exe` (32-bit, CRC32 `0x78060780`) и не изменяет файлы игры.
 
-> **Статус: в активной разработке (1.1.0-dev.4).** Лобби, сетевой транспорт, синхронизация персонажей, дверей, комнат, паузы, рестарта и **боевых врагов** (снимки хост → клиент + отчёты об убийстве клиент → хост) работают и проверены на живых процессах игры в туториальной комнате 2. Синхронизации урона, оружия, трупов после убийства хостом, триггеров кампании и полного прохождения кампании в кооперативе пока нет.
+> **Статус: в активной разработке (1.1.0-dev.4).** Лобби, сетевой транспорт, синхронизация персонажей, дверей, комнат, паузы, рестарта и **боевых врагов** (снимки хост → клиент + отчёты об убийстве клиент → хост) работают и проверены на живых процессах игры в туториальной комнате 2, в том числе на 4 одновременных процессах в Sandboxie. Синхронизации урона, оружия, трупов после убийства хостом, триггеров кампании и полного прохождения кампании в кооперативе пока нет.
 
 ## Скриншоты
 
@@ -37,7 +37,7 @@
 
 - Урона, оглушения, оружия в руках, снарядов, анимации смерти и трупов: убитый враг синхронизируется исчезновением (`+0xD4`), на клиенте после убийства хостом труп/эффект не появляются.
 - Триггеров кампании, диалогов, `LevelComplete` и полного прохождения кампании в кооперативе; проверен туториальный энкаунтер комнаты 2 и переход по `RoomFlow`.
-- Живых тестов на разных физических ПК и с четырьмя реальными копиями игры (4-процессный тест — локальный, через Sandboxie/CTest); подбор молотка RMB и ручной выбор главы с физической мышью не подтверждены.
+- Живых тестов на разных физических ПК (4-процессный бой проверен локально в Sandboxie с синтетическим вводом: `s40b`); подбор молотка/удар/бросок и прицеливание проверены синтетической мышью в Sandboxie (`s43`–`s48`), но не физической мышью на реальной машине; ручной выбор главы и полное прохождение кампании не подтверждены.
 - Полной изоляции штатных сохранений HM2 и Steam Cloud (мод не трогает `savedata.vfs`, но и не изолирует его).
 
 Актуальный список ворот релиза — в [ROADMAP.md](ROADMAP.md), детали текущей сборки — в [docs/DEV4.md](docs/DEV4.md) и [docs/DEV3.md](docs/DEV3.md).
@@ -99,5 +99,7 @@ Hotline Miami 2: Wrong Number и все её ассеты принадлежат
 Unofficial co-op mod for **Hotline Miami 2: Wrong Number** (2–4 players). Injects as `winmm.dll` next to the original 32-bit executable (CRC32 `0x78060780`) and leaves game files untouched.
 
 **Implemented:** four-slot lobby, mask selection sync, UDP protocol v4, localhost-only mode, player/door/room/pause/restart synchronization, host-authoritative combat enemy snapshots with client kill reports, original WAD sprites, isolated co-op profile, opt-in QA script driver and versioned release packager.
+
+**Verified live:** 2-process (`s30`/`s31`) and 4-process Sandboxie (`s40b`) combat sync in tutorial room 2; synthetic mouse menu navigation, hammer pickup/strike/throw and aim-cursor control in Sandboxie (`s43`–`s48`).
 
 **Not yet implemented:** damage/weapons/corpse replication beyond enemy position and disappearance, campaign triggers/cutscenes, verified full-campaign co-op playthrough, real multi-PC tests. Current version: `1.1.0-dev.4`.
