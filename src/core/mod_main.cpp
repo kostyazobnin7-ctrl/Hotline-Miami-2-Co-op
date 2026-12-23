@@ -1,4 +1,5 @@
 #include "core/mod_main.hpp"
+#include "core/qa_script.hpp"
 #include "core/version.hpp"
 #include "diag/crash_handler.hpp"
 #include "diag/logger.hpp"
@@ -105,6 +106,8 @@ void parse_cli_args() {
             g_auto_room = std::atoi(to_utf8(argv[++i]).c_str());
         } else if (arg == "-coop_autotest") {
             g_autotest = true;
+        } else if (arg == "-coop_script" && i + 1 < argc) {
+            qa_set_script_path(to_utf8(argv[++i]));
         } else if (arg == "-coop_menu_demo") {
             g_menu_demo = true;
         }
@@ -206,7 +209,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
     }
     // Each test process must use its own native campaign initialization.
     // Always release a key even if pressing it changed rooms.
-    if (g_autotest) {
+    if (g_autotest && !qa_script_enabled()) {
         static int release_frame = 0;
         if (release_frame && frame_cnt >= release_frame) {
             ui::inject_raw_key(VK_RETURN, false);
@@ -222,11 +225,20 @@ void process_present_frame(IDirect3DDevice9* dev) {
 
     g_latest_gsnap = gsnap;
 
+    if (qa_script_enabled()) {
+        static bool shot_cb_set = false;
+        if (!shot_cb_set) {
+            shot_cb_set = true;
+            qa_set_shot_callback([dev](const std::string& p) { save_backbuffer_bmp(dev, p); });
+        }
+        qa_tick(frame_cnt);
+    }
+
     uint32_t now_ms = get_now_ms();
     g_net_session.set_local_mask_choice(ui::get_lobby_mask_choice());
     g_net_session.update(now_ms);
 
-    if (g_autotest && g_net_session.state() == net::ConnectionState::Connected) {
+    if ((g_autotest || qa_script_enabled()) && g_net_session.state() == net::ConnectionState::Connected) {
         static bool sent_auto_ready = false;
         if (!sent_auto_ready && g_net_session.has_level_plan()) {
             sent_auto_ready = true;
@@ -355,7 +367,8 @@ void process_present_frame(IDirect3DDevice9* dev) {
     const bool active = g_exe_info.crc32 == 0x78060780 && gsnap.valid && gsnap.room_id == 2 &&
         gsnap.local_player.found && g_net_session.state() == net::ConnectionState::Connected &&
         g_net_session.session_started() && g_net_session.level_plan() == net::LevelPlan::NativeMenu &&
-        !ui::is_menu_open() && (local_autotest() || foreground_pid == GetCurrentProcessId());
+        !ui::is_menu_open() && (!qa_script_enabled() || g_autotest) &&
+        (local_autotest() || foreground_pid == GetCurrentProcessId());
     if (active) {
         for (const auto& peer : g_net_session.peers()) {
             if (peer.occupied && peer.has_state && peer.player_id != g_net_session.local_player_id() &&
@@ -426,8 +439,9 @@ void process_present_frame(IDirect3DDevice9* dev) {
             HM2_LOG_INFO("GAME", pbuf);
             game::dump_world_objects(gsnap.room_id);
         }
+        const bool legacy_autotest = g_autotest && !qa_script_enabled();
         // In autotest mode, clients separate in different directions (P2: right+up, P3: left, P4: down)
-        if (g_autotest && g_net_session.role() == net::Role::Client) {
+        if (legacy_autotest && g_net_session.role() == net::Role::Client) {
             uint8_t pid = g_net_session.local_player_id();
             if (pid == 1) {
                 if (gameplay_frames == 40) ui::inject_raw_key(0x44, true);   // D
@@ -443,7 +457,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
             }
         }
         // In autotest mode, host walks left to x~192 then up through door (192,452) to test real door physics
-        if (g_autotest && g_net_session.role() == net::Role::Host) {
+        if (legacy_autotest && g_net_session.role() == net::Role::Host) {
             if (gameplay_frames == 10) ui::inject_raw_key(0x41, true);   // A down (left to x~192)
             if (gameplay_frames == 65) ui::inject_raw_key(0x41, false);  // A up
             if (gameplay_frames == 70) ui::inject_raw_key(0x57, true);   // W down (up through door 192,452)
@@ -472,7 +486,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
             }
             if (gameplay_frames == 195 && localhost_only()) g_restart_room.store(gsnap.room_id);
         }
-        if (local_autotest() && gsnap.room_id == 2) {
+        if (legacy_autotest && localhost_only() && gsnap.room_id == 2) {
             const bool initiator = g_net_session.role() == net::Role::Host;
             const int n = gameplay_frames - (initiator ? 300 : 550);
             {
@@ -489,7 +503,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 if (!g_shot_path.empty()) save_backbuffer_bmp(dev, g_shot_path + "." + std::to_string(n) + ".bmp");
             }
         }
-        if (g_autotest && gameplay_frames == 260) {
+        if (legacy_autotest && gameplay_frames == 260) {
             char line[128];
             std::snprintf(line, sizeof(line), "After restart room=%d position=(%.1f,%.1f)",
                           gsnap.room_id, gsnap.local_player.x, gsnap.local_player.y);
@@ -868,7 +882,7 @@ uint32_t get_current_time_ms() {
     return get_now_ms();
 }
 
-bool local_autotest() { return g_autotest && localhost_only(); }
+bool local_autotest() { return (g_autotest || qa_script_enabled()) && localhost_only(); }
 
 bool is_in_main_menu() {
     return g_latest_gsnap.valid && g_latest_gsnap.room_id == 0 && g_saw_265;

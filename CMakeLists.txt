@@ -54,6 +54,7 @@ add_library(hm2_coop_winmm SHARED
     src/loader/winmm_proxy.def
     src/loader/compat.cpp
     src/core/mod_main.cpp
+    src/core/qa_script.cpp
     src/game/hm2_state.cpp
     src/game/wad_sprites.cpp
     src/persist/save_sync.cpp

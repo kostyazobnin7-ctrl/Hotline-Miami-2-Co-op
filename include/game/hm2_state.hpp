@@ -47,6 +47,10 @@ void init_game_offsets(uintptr_t exe_base);
 GameSnapshot read_game_snapshot();
 bool request_room_change(int32_t target_room_id);
 void dump_world_objects(int32_t room_id);
+// QA: dump raw GML instance variable slots for active instances matching obj/par
+// (par == INT32_MIN matches any parent; slots = number of 16-byte GMLValue entries).
+void dump_instance_states(int32_t obj_filter, int32_t par_filter, int max_slots);
+void dump_instance_states_all(int max_slots);
 std::string describe_campaign_state();
 std::vector<DoorState> read_world_doors();
 int apply_world_doors(const std::vector<DoorState>& remote_doors);

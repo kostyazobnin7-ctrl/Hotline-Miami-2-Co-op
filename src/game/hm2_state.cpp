@@ -389,6 +389,116 @@ void dump_world_objects(int32_t room_id) {
     }
 }
 
+namespace {
+// Resolve a GML value stored at a 16-byte slot; mirrors read_gml_real without logging.
+void describe_gml_slot(uintptr_t st, int idx, double& out_num, int32_t& out_type, bool& out_ref) {
+    const size_t off = 0x28 + static_cast<size_t>(idx) * 16;
+    int32_t typ = -1;
+    out_ref = false;
+    out_num = 0.0;
+    out_type = -1;
+    if (!safe_read(st + off + 8, typ)) return;
+    out_type = typ;
+    if (typ == 3) {
+        uintptr_t p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+        if (safe_read(st + off, p1) && safe_read(p1, p2) && safe_read(p2, p3) && safe_read(p3, p4)) {
+            double v = 0.0;
+            if (safe_read(p4, v)) { out_num = v; out_ref = true; }
+        }
+    } else {
+        double v = 0.0;
+        if (safe_read(st + off, v)) out_num = v;
+    }
+}
+
+void log_instance_state(uintptr_t cur, int32_t obj18, int32_t par1c, int max_slots) {
+    uintptr_t st = 0;
+    safe_read(cur + 0x10, st);
+    int32_t inst_id = 0;
+    safe_read(cur + 0x14, inst_id);
+    double dx = 0.0, dy = 0.0;
+    safe_read(cur + 0x60, dx);
+    safe_read(cur + 0x68, dy);
+    char hdr[160];
+    std::snprintf(hdr, sizeof(hdr), "STATE obj=%d par=%d id=%d pos=(%.1f,%.1f) st=0x%08X",
+                  obj18, par1c, inst_id, dx, dy, static_cast<unsigned>(st));
+    HM2_LOG_INFO("STATE", hdr);
+    if (!st) return;
+    std::string line;
+    for (int i = 0; i < max_slots; ++i) {
+        double num = 0.0;
+        int32_t typ = -1;
+        bool ref = false;
+        describe_gml_slot(st, i, num, typ, ref);
+        if (typ == -1) break;
+        char part[96];
+        // Many slots are empty (type 0, value 0.0); still print so indices stay aligned.
+        std::snprintf(part, sizeof(part), " [%d]t%d%s=%.4g", i, typ, ref ? "*" : "", num);
+        line += part;
+        if (line.size() > 240) { HM2_LOG_INFO("STATE", line); line.clear(); }
+    }
+    if (!line.empty()) HM2_LOG_INFO("STATE", line);
+}
+} // namespace
+
+void dump_instance_states(int32_t obj_filter, int32_t par_filter, int max_slots) {
+    if (!g_exe_base || max_slots <= 0) return;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t walked = 0;
+    int matched = 0;
+    while (cur && cur != end_node && walked < 4096) {
+        ++walked;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if ((obj_filter < 0 || obj18 == obj_filter) &&
+                (par_filter == INT32_MIN || par1c == par_filter)) {
+                log_instance_state(cur, obj18, par1c, max_slots > 160 ? 160 : max_slots);
+                ++matched;
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    char tail[96];
+    std::snprintf(tail, sizeof(tail), "STATE dump done matches=%d", matched);
+    HM2_LOG_INFO("STATE", tail);
+}
+
+void dump_instance_states_all(int max_slots) {
+    if (!g_exe_base || max_slots <= 0) return;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t walked = 0;
+    while (cur && cur != end_node && walked < 4096) {
+        ++walked;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            log_instance_state(cur, obj18, par1c, max_slots > 160 ? 160 : max_slots);
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+}
+
 std::vector<DoorState> read_world_doors() {
     std::vector<DoorState> doors;
     if (!g_exe_base) return doors;

@@ -381,6 +381,17 @@ void test_click(bool down) {
     CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
 }
 
+void inject_raw_mouse_move(int dx, int dy) {
+    if (!g_hwnd || !g_orig_wndproc) return;
+    std::memset(&g_fake_raw_data, 0, sizeof(g_fake_raw_data));
+    g_fake_raw_data.header.dwType = RIM_TYPEMOUSE;
+    g_fake_raw_data.header.dwSize = sizeof(RAWINPUT);
+    g_fake_raw_data.data.mouse.usFlags = MOUSE_MOVE_RELATIVE;
+    g_fake_raw_data.data.mouse.lLastX = dx;
+    g_fake_raw_data.data.mouse.lLastY = dy;
+    CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
+}
+
 void inject_raw_key(uint16_t vk, bool down) {
     if (!g_hwnd || !g_orig_wndproc) return;
     std::memset(&g_fake_raw_data, 0, sizeof(g_fake_raw_data));
