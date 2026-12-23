@@ -1,5 +1,11 @@
-"""Package Hotline Miami 2 Co-op Mod v1.0 public release into dist/HM2-Coop-v1.0.zip."""
+"""Package a Hotline Miami 2 Co-op Mod build into dist/HM2-Coop-v<version>.zip.
+
+Only the mod DLL, launcher scripts, guides and notices go into the archive.
+Game executables, WAD files, saves and screenshots are never packaged.
+"""
+import datetime
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -7,24 +13,38 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DIST = ROOT / "dist" / "HM2-Coop-v1.0"
-ZIP_PATH = ROOT / "dist" / "HM2-Coop-v1.0.zip"
-WINMM = ROOT / "build_x86" / "Release" / "winmm.dll"
+VERSION_FILE = ROOT / "include" / "core" / "version.hpp"
+
+
+def read_versions() -> tuple[str, int]:
+    text = VERSION_FILE.read_text(encoding="utf-8")
+    version = re.search(r'MOD_VERSION\s*=\s*"([^"]+)"', text)
+    proto = re.search(r"NET_PROTO_VERSION\s*=\s*(\d+)", text)
+    if not version or not proto:
+        raise SystemExit("Could not parse MOD_VERSION / NET_PROTO_VERSION from version.hpp")
+    return version.group(1), int(proto.group(1))
+
+
+MOD_VERSION, NET_PROTO = read_versions()
+BUILD_DIR = ROOT / "build_dev2"
+WINMM = BUILD_DIR / "Release" / "winmm.dll"
+DIST = ROOT / "dist" / f"HM2-Coop-v{MOD_VERSION}"
+ZIP_PATH = ROOT / "dist" / f"HM2-Coop-v{MOD_VERSION}.zip"
 
 INSTALL_BAT = r"""@echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
-title Hotline Miami 2 Co-op v1.0 - Installer
+title Hotline Miami 2 Co-op __VERSION__ - Installer
 
 echo ============================================================
-echo   Hotline Miami 2: Wrong Number - Co-op Mod v1.0 Installer
+echo   Hotline Miami 2: Wrong Number - Co-op Mod __VERSION__ Installer
 echo ============================================================
 echo.
 
 set "SRC_DLL=%~dp0winmm.dll"
 if not exist "%SRC_DLL%" (
     echo [ERROR] winmm.dll not found next to install.bat!
-    echo Extract the entire HM2-Coop-v1.0.zip archive first.
+    echo Extract the entire HM2-Coop-v__VERSION__.zip archive first.
     pause
     exit /b 1
 )
@@ -85,9 +105,10 @@ if not exist "!GAME_DIR!\winmm.dll" (
 )
 
 echo.
-echo [SUCCESS] HM2 Co-op v1.0 installed successfully!
+echo [SUCCESS] HM2 Co-op __VERSION__ installed successfully!
 echo Launch Hotline Miami 2 normally via Steam.
 echo In the main menu, click "CO-OP [C]" (or press C / Tab). Press F8 for debug info.
+echo All players must run the same co-op version (__VERSION__).
 echo.
 pause
 exit /b 0
@@ -96,10 +117,10 @@ exit /b 0
 UNINSTALL_BAT = r"""@echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
-title Hotline Miami 2 Co-op v1.0 - Uninstaller
+title Hotline Miami 2 Co-op __VERSION__ - Uninstaller
 
 echo ============================================================
-echo   Hotline Miami 2 Co-op Mod v1.0 - Uninstaller
+echo   Hotline Miami 2 Co-op Mod __VERSION__ - Uninstaller
 echo ============================================================
 echo.
 
@@ -149,52 +170,80 @@ pause
 exit /b 0
 """
 
-README_RU = """Hotline Miami 2: Wrong Number — Кооперативный мод (v1.0)
-=========================================================
+README_RU = """Hotline Miami 2: Wrong Number — Кооперативный мод (__VERSION__)
+================================================================
 
-ПОШАГОВАЯ ИНСТРУКЦИЯ ДЛЯ НАЧИНАЮЩИХ
-------------------------------------
+ПОШАГОВАЯ ИНСТРУКЦИЯ
+--------------------
 1. Распакуйте весь ZIP-архив в любую пустую папку (НЕ запускайте install.bat прямо из архива!).
-2. Запустите файл install.bat.
-   - Установщик сам найдёт вашу папку Hotline Miami 2 в Steam (или попросит указать путь вручную).
-   - Оригинальные файлы игры и ваши сохранения НЕ изменяются!
+2. Запустите install.bat.
+   - Установщик найдёт папку Hotline Miami 2 в Steam (или попросит указать путь вручную).
+   - Оригинальные файлы игры и ваши сохранения НЕ изменяются: копируется только winmm.dll.
 3. Запустите Hotline Miami 2 через Steam как обычно.
 4. В главном меню игры (под пунктом QUIT GAME) появится кнопка "CO-OP [C]".
    Нажмите на неё мышкой или нажмите клавишу C / Tab.
 
-КАК ИГРАТЬ С ДРУЗЬЯМИ (до 4 игроков)
-------------------------------------
+КАК ИГРАТЬ С ДРУЗЬЯМИ (2–4 игрока)
+----------------------------------
 - Для игры по локальной сети (LAN) или через интернет (Radmin VPN / ZeroTier):
   1) Один игрок (Хост) выбирает: CO-OP -> HOST GAME.
   2) Остальные игроки выбирают: CO-OP -> JOIN GAME, вводят IP-адрес хоста
      (например, IP из Radmin VPN / ZeroTier), порт 47800 и нажимают CONNECT.
-  3) В лобби можно выбрать персонажа (Jacket, PigButcher, Tiger, Bear) через CHARACTER SELECT.
+  3) В лобби каждый выбирает персонажа (Jacket, PigButcher, Tiger, Bear) в CHARACTER SELECT.
   4) Клиенты нажимают SET READY, после чего Хост нажимает START SESSION.
 - Диагностика: клавиша F8 открывает/скрывает техническое окно.
+- Все игроки должны использовать одинаковую версию мода (__VERSION__, протокол HM2C v__PROTO__).
+
+ЧТО СИНХРОНИЗИРУЕТСЯ
+--------------------
+- Лобби до 4 игроков, выбор масок, готовность и старт сессии.
+- Позиции/анимации игроков, комнаты (RoomFlow), двери, пауза и рестарт.
+- Боевые враги: хост рассылает снимки активных врагов 10 раз в секунду;
+  убийство врага на клиенте отправляется хосту и применяется у всех.
+- Изолированный профиль coop_profile и SaveSync прогресса.
 
 УДАЛЕНИЕ МОДА
 -------------
 Запустите uninstall.bat — он удалит только winmm.dll и восстановит исходное состояние.
+
+СБОРКА: DEVELOPMENT BUILD
+-------------------------
+Это разрабатываемая сборка __VERSION__. Полное прохождение кампании 2P/4P
+на реальных разных ПК и с физической клавиатурой/мышью ещё требует проверки.
 """
 
-README_EN = """Hotline Miami 2: Wrong Number — Co-op Mod (v1.0)
-==================================================
+README_EN = """Hotline Miami 2: Wrong Number — Co-op Mod (__VERSION__)
+=========================================================
 
 Quick Start:
-1. Extract the entire ZIP archive to a folder.
+1. Extract the entire ZIP archive to an empty folder.
 2. Run install.bat (auto-detects your Steam HM2 folder or asks for the path).
 3. Launch Hotline Miami 2 normally via Steam.
 4. Click "CO-OP [C]" (or press C / Tab) in the original main menu.
 5. Host: CO-OP -> HOST GAME. Friends: CO-OP -> JOIN GAME -> enter Host IP & port 47800.
-6. Press F8 anytime to toggle the diagnostic overlay.
+6. Clients click SET READY and pick a mask; Host clicks START SESSION.
+7. Press F8 anytime to toggle the diagnostic overlay.
+
+Synchronized by this build:
+- 4-slot lobby, mask choices, Ready/Start.
+- Player positions/animations, RoomFlow rooms, doors, pause and restart.
+- Combat enemies: host snapshots active enemies at 10 Hz; client kills are
+  reported to the host and applied on every peer.
+- Isolated coop_profile and SaveSync progress.
+
+All players must use the same mod build (__VERSION__, HM2C protocol v__PROTO__).
 
 Uninstall:
 Run uninstall.bat to remove winmm.dll safely without touching original game files or saves.
+
+STATUS: DEVELOPMENT BUILD __VERSION__
+A full 2P/4P campaign playthrough on separate physical PCs with physical
+keyboard/mouse input still requires live verification.
 """
 
-INSTALLATION_MD = """# Installation Guide (HM2 Co-op v1.0)
+INSTALLATION_MD = """# Installation Guide (HM2 Co-op __VERSION__)
 
-1. Extract `HM2-Coop-v1.0.zip` to a temporary folder.
+1. Extract `HM2-Coop-v__VERSION__.zip` to a temporary folder.
 2. Run `install.bat`.
    - The installer verifies `HotlineMiami2.exe` and `hlm2_data_desktop.wad` in the target folder.
    - If a non-mod `winmm.dll` already exists, it is backed up as `winmm.dll.bak_before_coop`.
@@ -212,11 +261,12 @@ HOST_GUIDE_MD = """# Host Guide
    - **LAN:** your local IPv4 address (e.g. `192.168.1.x`).
    - **Internet:** use a virtual LAN tool (**Radmin VPN** or **ZeroTier**) and share the VPN IP, OR forward **UDP port 47800** on your router to your PC.
 5. Wait for players to join and click **SET READY**, then click **START SESSION**.
+6. Combat enemies are host-authoritative: the host broadcasts active enemy snapshots at 10 Hz and applies client kill reports.
 """
 
 JOIN_GUIDE_MD = """# Join Guide
 
-1. Ensure you have the exact same game version (`HotlineMiami2.exe` Steam build, CRC32 `0x78060780`) and mod version (`1.0.0`) as the host.
+1. Ensure you have the exact same game version (`HotlineMiami2.exe` Steam build, CRC32 `0x78060780`) and mod version (`__VERSION__`, HM2C protocol v__PROTO__) as the host.
 2. Open **CO-OP [C]** in the HM2 main menu -> **JOIN GAME**.
 3. Enter your **Nickname**, the **Host IP** (LAN IP, Radmin VPN/ZeroTier IP, or public IP if port-forwarded), and **Port** (`47800`).
 4. Click **CONNECT TO HOST**.
@@ -234,17 +284,19 @@ TROUBLESHOOTING_MD = """# Troubleshooting
   - Verify Windows Firewall allows UDP port `47800` for `HotlineMiami2.exe`.
   - If playing over the internet, ensure both host and clients are in the same Radmin VPN / ZeroTier network (or UDP `47800` is port-forwarded on the host's router).
 - **Rejected (ExeMismatch / VersionMismatch):**
-  - All players must use the same Steam version of `HotlineMiami2.exe` and `HM2 Co-op v1.0`.
+  - All players must use the same Steam version of `HotlineMiami2.exe` and the same co-op build (`__VERSION__`).
+- **Enemies do not match between peers:**
+  - Update every peer to `__VERSION__`; older builds use an incompatible protocol.
 """
 
-LICENSES_TXT = """Hotline Miami 2 Co-op Mod v1.0 - Third-Party Licenses & Notices
-================================================================
+LICENSES_TXT = """Hotline Miami 2 Co-op Mod __VERSION__ - Third-Party Licenses & Notices
+=======================================================================
 
 This mod does NOT include any Hotline Miami 2 executables, WAD archives,
 sprites, audio, or copyrighted game assets. Original character sprites are
 loaded at runtime from the user's own local installation of Hotline Miami 2.
 
-Included Open-Source Libraries:
+Included Open-Source Libraries (linked into winmm.dll):
 1. Dear ImGui (MIT License) - https://github.com/ocornut/imgui
 2. MinHook (BSD 2-Clause License) - https://github.com/TsudaKageyu/minhook
 """
@@ -258,29 +310,68 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def main():
-    if not WINMM.exists():
-        subprocess.check_call([sys.executable, str(ROOT / "tools" / "build.py")])
+def subst(text: str) -> str:
+    return text.replace("__VERSION__", MOD_VERSION).replace("__PROTO__", str(NET_PROTO))
+
+
+def ensure_build() -> None:
+    if WINMM.exists():
+        return
+    cmake = shutil.which("cmake") or r"C:\Program Files\CMake\bin\cmake.exe"
+    print("Building Win32 Release...")
+    subprocess.check_call([cmake, "-S", str(ROOT), "-B", str(BUILD_DIR),
+                           "-G", "Visual Studio 17 2022", "-A", "Win32"])
+    subprocess.check_call([cmake, "--build", str(BUILD_DIR), "--config", "Release", "--parallel", "4"])
+
+
+def verify_dll(path: Path) -> None:
+    data = path.read_bytes()
+    if data[:2] != b"MZ":
+        raise SystemExit(f"{path} is not a PE file")
+    pe = int.from_bytes(data[0x3C:0x40], "little")
+    if data[pe:pe + 4] != b"PE\0\0":
+        raise SystemExit(f"{path} has no PE header")
+    machine = int.from_bytes(data[pe + 4:pe + 6], "little")
+    if machine != 0x14C:
+        raise SystemExit(f"{path} is not x86 (machine=0x{machine:04X})")
+
+
+def main() -> None:
+    ensure_build()
+    verify_dll(WINMM)
 
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True, exist_ok=True)
 
     shutil.copy2(WINMM, DIST / "winmm.dll")
-    (DIST / "install.bat").write_text(INSTALL_BAT, encoding="utf-8")
-    (DIST / "uninstall.bat").write_text(UNINSTALL_BAT, encoding="utf-8")
-    (DIST / "README_RU.txt").write_text(README_RU, encoding="utf-8")
-    (DIST / "README_EN.txt").write_text(README_EN, encoding="utf-8")
-    (DIST / "INSTALLATION.md").write_text(INSTALLATION_MD, encoding="utf-8")
-    (DIST / "HOST_GUIDE.md").write_text(HOST_GUIDE_MD, encoding="utf-8")
-    (DIST / "JOIN_GUIDE.md").write_text(JOIN_GUIDE_MD, encoding="utf-8")
-    (DIST / "TROUBLESHOOTING.md").write_text(TROUBLESHOOTING_MD, encoding="utf-8")
+    (DIST / "install.bat").write_text(subst(INSTALL_BAT), encoding="utf-8-sig", newline="\r\n")
+    (DIST / "uninstall.bat").write_text(subst(UNINSTALL_BAT), encoding="utf-8-sig", newline="\r\n")
+    (DIST / "README_RU.txt").write_text(subst(README_RU), encoding="utf-8-sig", newline="\r\n")
+    (DIST / "README_EN.txt").write_text(subst(README_EN), encoding="utf-8-sig", newline="\r\n")
+    (DIST / "INSTALLATION.md").write_text(subst(INSTALLATION_MD), encoding="utf-8")
+    (DIST / "HOST_GUIDE.md").write_text(subst(HOST_GUIDE_MD), encoding="utf-8")
+    (DIST / "JOIN_GUIDE.md").write_text(subst(JOIN_GUIDE_MD), encoding="utf-8")
+    (DIST / "TROUBLESHOOTING.md").write_text(subst(TROUBLESHOOTING_MD), encoding="utf-8")
     shutil.copy2(ROOT / "CHANGELOG.md", DIST / "CHANGELOG.md")
-    (DIST / "LICENSES_AND_NOTICES.txt").write_text(LICENSES_TXT, encoding="utf-8")
+    (DIST / "LICENSES_AND_NOTICES.txt").write_text(subst(LICENSES_TXT), encoding="utf-8")
+
+    dll_sha = sha256_file(DIST / "winmm.dll")
+    manifest = (
+        "HM2 Co-op release manifest\n"
+        f"version={MOD_VERSION}\n"
+        f"protocol={NET_PROTO}\n"
+        f"winmm.dll.sha256={dll_sha}\n"
+        f"winmm.dll.bytes={(DIST / 'winmm.dll').stat().st_size}\n"
+        f"built_utc={datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}\n"
+        "contains_game_files=false\n"
+        "architecture=x86\n"
+    )
+    (DIST / "release-manifest.txt").write_text(manifest, encoding="utf-8")
 
     sums = []
     for f in sorted(DIST.iterdir()):
-        if f.is_file():
+        if f.is_file() and f.name != "SHA256SUMS.txt":
             sums.append(f"{sha256_file(f)}  {f.name}")
     (DIST / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
 
@@ -288,11 +379,13 @@ def main():
         ZIP_PATH.unlink()
     with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(DIST.iterdir()):
-            if f.is_file():
-                zf.write(f, arcname=f"HM2-Coop-v1.0/{f.name}")
+            if f.is_file() and f.suffix.lower() not in (".exe", ".wad"):
+                zf.write(f, arcname=f"HM2-Coop-v{MOD_VERSION}/{f.name}")
 
+    print(f"Version:      {MOD_VERSION} (protocol v{NET_PROTO})")
     print(f"Release folder: {DIST}")
     print(f"Release ZIP:    {ZIP_PATH} ({ZIP_PATH.stat().st_size} bytes)")
+    print(f"winmm.dll sha256: {dll_sha}")
 
 
 if __name__ == "__main__":

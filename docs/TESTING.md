@@ -39,10 +39,12 @@
 - **Живой 4-экземплярный тест (`p1`–`p4`):** все 4 процесса `HotlineMiami2.exe` подключились (`player_id=0..3`, ники `HostP1`, `ClientP2`, `ClientP3`, `ClientP4`), `Ready=1`, `crash: False`.
 - **Релизный пакет (`dist/hm2-coop-v0.1.0`):** проверена установка `winmm.dll`, запуск игры с инициализацией хуков, и чистое удаление; оригинальная папка Steam не изменена.
 
-## 5. QA-драйвер и живой стенд Sandboxie (1.1.0-dev.3)
+## 5. QA-драйвер, живой стенд Sandboxie и бой (1.1.0-dev.4)
 
-Флаг `-coop_script <файл>` включает построчный QA-сценарий (в обычной игре не активен). Команды: `wait`, `waitroom <id> [кадры]`, `waitplayer`, `waitconnect`, `waitstarted`, `waitpeer`, `key <имя> <down|up>`, `keytap`/`hold <имя> [кадры]`, `click`, `clicktap`, `mousemove dx dy`, `walkto x y [кадры]`, `status`, `dumpworld`, `state <obj> <par|*> <слотов>`, `stateall <слотов>`, `shot <bmp>`, `log <текст>`, `end`.
+Флаг `-coop_script <файл>` включает построчный QA-сценарий (в обычной игре не активен). Команды: `wait`, `waitroom <id> [кадры]`, `waitroomnot <id> [кадры]`, `waitplayer`, `waitconnect`, `waitstarted`, `waitpeer`, `key <имя> <down|up>`, `keytap`/`hold <имя> [кадры]`, `click`/`clicktap`, `rclick`/`rclicktap`, `mclick`/`mclicktap`, `wheel`, `mousemove dx dy`, `forcefocus`, `clickat x y [right]`, `releaseall`, `walkto x y [кадры]`, `enemies`, `deact <obj> <slot> <val>`, `status`, `dumpworld`, `state <obj> <par|*> <слотов>`, `stateall <слотов>`, `shot <bmp>`, `log <текст>`, `end`.
 
-Стенд: `work/qa/run_game.py` запускает `HotlineMiami2.exe` из `work/quiet-game` в Sandboxie (`HM2Host`/`HM2Client`) с `-coop_localhost -coop_port 48251`, деплоит свежий `build_dev2/Release/winmm.dll` и собирает `coop.log` и BMP-скриншоты в `work/qa/out/`.
+Стенд: `work/qa/run_game.py` запускает `HotlineMiami2.exe` из `work/quiet-game` в Sandboxie (`HM2Host`/`HM2Client`, до 4 ролей) с `-coop_localhost -coop_port 48251`, деплоит свежий `build_dev2/Release/winmm.dll` и собирает `coop.log` и BMP-скриншоты в `work/qa/out/`.
 
 Проверенный сценарий (`work/qa/s5_tutorial_door.txt`): меню `386 → 265 → 0 → 118` (два Enter: карточка главы) `→ 7 → 2`; в комнате 2 игрок идёт к двери сцены `(192,452)`, поднимается на сцену и добивает оглушённого врага `SPACE`. Контрольные точки: `tut(st=1,down=0)` до, `tut(st=0,down=1,at=(210,408))` после оглушения и `tut(st=0,down=0,body=1,fx=1)` после добивания.
+
+Двухпроцессная проверка боя (`work/qa/s30_*.txt`, `work/qa/s31_*.txt`, план `Continue`): хост рассылает `RoomFlow`, клиент следует `0 → 118 → 7 → 2`; `EnemySync` доставляет врага `id=100141 obj=41 (210,432)` (`applied 1/1`). В `s30` клиент убивает врага `SPACE`, шлёт `CombatEvent`, хост деактивирует врага (`deactivated=1`), оба видят `Enemies active=0`; в `s31` врага убивает хост, клиент получает `0/0` и подавляет локальный инстанс (`Client suppressed`). Полный список ограничений — в [DEV4.md](DEV4.md).

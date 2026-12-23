@@ -2,6 +2,16 @@
 
 ## 1.1.0 development (unreleased)
 
+### 1.1.0-dev.4
+
+- **Host-authoritative combat enemy sync** (protocol **v4**, `NET_PROTO_VERSION = 4`): `EnemySync` (`MsgType = 18`) broadcasts up to 24 active combat enemies (`parent_index == 1337`) at 10 Hz with `instance_id`, `object_index`, `x`, `y`, `angle`; clients validate host endpoint, room, count, finite coordinates and monotonic `seq`, then apply positions/angles to local instances by `instance_id` (fallback: same object within 48 px).
+- **Client combat reports**: `CombatEvent` (`MsgType = 19`, client → host) carries `Kill` when a host-listed enemy disappears near the local player (110 px). The client retries every 160 ms for up to 3 s until a fresh host snapshot omits that enemy; the host validates sender/room and deactivates the enemy (`+0xD4`). If a fresh snapshot omits a local enemy, the client deactivates its local copy (`Client suppressed`). `Hit`/`Knockout` are reserved; only enemy position/angle and disappearance are synchronized.
+- **QA additions**: `enemies`, `deact`, `forcefocus`, `clickat`, `wheel`, `rclick*`, `mclick*`; `status` now includes `esync` snapshot count, focus diagnostics and raw-input counters.
+- **Tests**: new `enemy_sync` CTest (snapshot delivery/validation, 4-peer fan-out, direction checks, `CombatEvent` validation, `RoomFlow` suppression in `NativeMenu`); CTest suite is now **14 targets**, all passing.
+- **Live dual-process verification** (Sandboxie `HM2Host` + `HM2Client`, `Continue` plan, `-coop_localhost`): host drove `RoomFlow` `384 → 0 → 118 → 7 → 2`; client applied host snapshot `1/1`; client `SPACE` kill reported to host (`Host applied client event kind=3 ... deactivated=1`, snapshot `0/0`); host kill propagated to client (`Client suppressed enemy=100141 obj=41`, snapshot `0/0`, both `Enemies active=0`). Logs: `work/qa/out/s30*.log`, `s31*.log`; `s30b` repeated the client-kill path on the final protocol-v4 DLL. Details: [docs/DEV4.md](docs/DEV4.md).
+- **Release packaging**: `tools/release.py` now derives version/protocol from `include/core/version.hpp`, builds from `build_dev2/Release/winmm.dll`, verifies x86 PE, emits `dist/HM2-Coop-v1.1.0-dev.4.zip` with installer/uninstaller/guides/manifest/SHA256SUMS, and never packages `.exe`/`.wad`.
+- Still missing: damage/weapons/knockdown/corpse replication (host-killed enemy only disappears on clients), campaign triggers/dialogs/`LevelComplete`, full campaign playthrough, physical mouse hammer pickup, 3–4 live copies and real multi-PC tests.
+
 ### 1.1.0-dev.3
 
 - Added opt-in QA script driver (`-coop_script <file>`): synthetic keys/mouse/click, frame and room waits, `walkto` autopilot, world dump and raw GML `InstanceState` slot dump (`state`, `stateall`). Inactive without the flag; used to drive live Sandboxie instances through the native menu (`386 → 265 → 0 → 118 → 7 → 2`) and finish the first tutorial encounter (`obj 41 → 78 → 51/52`). See [docs/DEV3.md](docs/DEV3.md).

@@ -2,13 +2,13 @@
 
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square&logo=cplusplus&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Win32%20x86-0078D4?style=flat-square)
-![Protocol](https://img.shields.io/badge/protocol-HM2C%20v3-8A2BE2?style=flat-square)
-![Status](https://img.shields.io/badge/status-1.1.0--dev.3-FF6B35?style=flat-square)
+![Protocol](https://img.shields.io/badge/protocol-HM2C%20v4-8A2BE2?style=flat-square)
+![Status](https://img.shields.io/badge/status-1.1.0--dev.4-FF6B35?style=flat-square)
 
 Неофициальный фанатский мод кооперативного прохождения **Hotline Miami 2: Wrong Number** для 2–4 игроков.
 Мод работает как прокси-загрузчик `winmm.dll` рядом с оригинальным `HotlineMiami2.exe` (32-bit, CRC32 `0x78060780`) и не изменяет файлы игры.
 
-> **Статус: в активной разработке (1.1.0-dev.3).** Лобби, сетевой транспорт, синхронизация персонажей, дверей, комнат, паузы и рестарта работают и проверены на живых процессах игры. Синхронизации боя (враги, урон, оружие, смерти) и полного прохождения кампании в кооперативе пока нет.
+> **Статус: в активной разработке (1.1.0-dev.4).** Лобби, сетевой транспорт, синхронизация персонажей, дверей, комнат, паузы, рестарта и **боевых врагов** (снимки хост → клиент + отчёты об убийстве клиент → хост) работают и проверены на живых процессах игры в туториальной комнате 2. Синхронизации урона, оружия, трупов после убийства хостом, триггеров кампании и полного прохождения кампании в кооперативе пока нет.
 
 ## Скриншоты
 
@@ -26,20 +26,21 @@
 | Прокси-загрузчик `winmm.dll` | 192 экспорта через naked `jmp`-трамплины, проверка CRC32 `.exe`, SEH crash-лог |
 | DX9 / оверлей | Перехват `Direct3DCreate9Ex → CreateDeviceEx → PresentEx/ResetEx`, Dear ImGui (`F8`) |
 | Меню и лобби | Нативная интеграция `CO-OP [C]`, 4 слота, выбор масок с синхронизацией, Host/Join, Ready/Start |
-| Сеть | UDP `HM2C` v3, RTT, heartbeat, локальный режим `-coop_localhost` (только `127.0.0.1`), до 4 пиров |
+| Сеть | UDP `HM2C` v4, RTT, heartbeat, локальный режим `-coop_localhost` (только `127.0.0.1`), до 4 пиров |
 | Синхронизация | Позиции и анимации игроков (интерполяция), комнаты (`RoomFlow`), двери, пауза, рестарт, `StoryEvent` |
+| Боевые враги | `EnemySync` 10 Гц (до 24 активных врагов: `instance_id`, `object_index`, позиция, угол), `CombatEvent` клиент → хост с повтором до 3 с, деактивация врага у всех |
 | Персонажи | Оригинальные атласы из `hlm2_data_desktop.wad` (read-only, WIC → DX9), 4 маски |
 | Сохранения | Изолированный профиль `coop_profile.dat`, многоканальный `SaveSync`; опционально `-coop_instance_saves` |
 | QA | Скриптовый драйвер `-coop_script` (ввод, ожидания, дампы мира и GML-слотов инстансов) |
 
 ## Чего пока нет
 
-- Синхронизации боевого урона, оружия, добиваний, смертей и врагов: в бою каждый экземпляр симулирует своих врагов, удалённый персонаж рисуется поверх игры.
-- Подтверждённого прохождения кампании в кооперативе и синхронизации триггеров/кат-сцен.
-- Живых тестов на разных физических ПК и с четырьмя реальными копиями игры (4-процессный тест — локальный, через Sandboxie/CTest).
+- Урона, оглушения, оружия в руках, снарядов, анимации смерти и трупов: убитый враг синхронизируется исчезновением (`+0xD4`), на клиенте после убийства хостом труп/эффект не появляются.
+- Триггеров кампании, диалогов, `LevelComplete` и полного прохождения кампании в кооперативе; проверен туториальный энкаунтер комнаты 2 и переход по `RoomFlow`.
+- Живых тестов на разных физических ПК и с четырьмя реальными копиями игры (4-процессный тест — локальный, через Sandboxie/CTest); подбор молотка RMB и ручной выбор главы с физической мышью не подтверждены.
 - Полной изоляции штатных сохранений HM2 и Steam Cloud (мод не трогает `savedata.vfs`, но и не изолирует его).
 
-Актуальный список ворот релиза — в [ROADMAP.md](ROADMAP.md), детали текущей сборки — в [docs/DEV3.md](docs/DEV3.md) *(в работе)* и [docs/DEV2.md](docs/DEV2.md).
+Актуальный список ворот релиза — в [ROADMAP.md](ROADMAP.md), детали текущей сборки — в [docs/DEV4.md](docs/DEV4.md) и [docs/DEV3.md](docs/DEV3.md).
 
 ## Быстрый старт
 
@@ -97,6 +98,6 @@ Hotline Miami 2: Wrong Number и все её ассеты принадлежат
 
 Unofficial co-op mod for **Hotline Miami 2: Wrong Number** (2–4 players). Injects as `winmm.dll` next to the original 32-bit executable (CRC32 `0x78060780`) and leaves game files untouched.
 
-**Implemented:** four-slot lobby, mask selection sync, UDP protocol v3, localhost-only mode, player/door/room/pause/restart synchronization, original WAD sprites, isolated co-op profile, opt-in QA script driver.
+**Implemented:** four-slot lobby, mask selection sync, UDP protocol v4, localhost-only mode, player/door/room/pause/restart synchronization, host-authoritative combat enemy snapshots with client kill reports, original WAD sprites, isolated co-op profile, opt-in QA script driver and versioned release packager.
 
-**Not yet implemented:** combat sync (enemies, damage, weapons, deaths), campaign triggers, verified full-campaign co-op playthrough, real multi-PC tests. Current version: `1.1.0-dev.3`.
+**Not yet implemented:** damage/weapons/corpse replication beyond enemy position and disappearance, campaign triggers/cutscenes, verified full-campaign co-op playthrough, real multi-PC tests. Current version: `1.1.0-dev.4`.
