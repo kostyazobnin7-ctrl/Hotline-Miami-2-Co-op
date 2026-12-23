@@ -48,7 +48,8 @@ float g_walk_tx = 0.0f, g_walk_ty = 0.0f;
 int g_walk_left = 0;
 uint8_t g_walk_held = 0; // bit0=A bit1=D bit2=W bit3=S
 std::vector<PendingKeyRelease> g_key_releases;
-std::vector<int> g_click_releases;
+struct PendingClickRelease { int button; int frames_left; };
+std::vector<PendingClickRelease> g_click_releases;
 std::function<void(const std::string&)> g_shot_cb;
 
 std::string lower(std::string s) {
@@ -175,8 +176,8 @@ void process_timed_releases() {
         }
     }
     for (size_t i = 0; i < g_click_releases.size();) {
-        if (--g_click_releases[i] <= 0) {
-            ui::test_click(false);
+        if (--g_click_releases[i].frames_left <= 0) {
+            ui::inject_raw_mouse_button(g_click_releases[i].button, false);
             g_click_releases.erase(g_click_releases.begin() + static_cast<long>(i));
         } else {
             ++i;
@@ -317,21 +318,57 @@ void run_script_tick(int frame_counter) {
         } else if (op == "releaseall") {
             for (const auto& r : g_key_releases) ui::inject_raw_key(r.vk, false);
             g_key_releases.clear();
-            for (size_t i = 0; i < g_click_releases.size(); ++i) ui::test_click(false);
+            for (size_t i = 0; i < g_click_releases.size(); ++i)
+                ui::inject_raw_mouse_button(g_click_releases[i].button, false);
             g_click_releases.clear();
             ++g_pc;
-        } else if (op == "click") {
-            if (!ins.args.empty()) ui::test_click(lower(ins.args[0]) == "down");
+        } else if (op == "click" || op == "rclick" || op == "mclick") {
+            if (!ins.args.empty()) {
+                const int button = op == "rclick" ? 1 : (op == "mclick" ? 2 : 0);
+                ui::inject_raw_mouse_button(button, lower(ins.args[0]) == "down");
+            }
             ++g_pc;
-        } else if (op == "clicktap") {
+        } else if (op == "clicktap" || op == "rclicktap" || op == "mclicktap") {
             const int hold = ins.args.empty() ? 2 : std::atoi(ins.args[0].c_str());
-            ui::test_click(true);
-            g_click_releases.push_back(hold < 1 ? 1 : hold);
+            const int button = op == "rclicktap" ? 1 : (op == "mclicktap" ? 2 : 0);
+            ui::inject_raw_mouse_button(button, true);
+            g_click_releases.push_back({button, hold < 1 ? 1 : hold});
+            ++g_pc;
+        } else if (op == "wheel") {
+            if (!ins.args.empty()) {
+                const int count = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 1;
+                const int dir = lower(ins.args[0]) == "down" ? -1 : 1;
+                ui::inject_raw_mouse_wheel(dir * count);
+            }
             ++g_pc;
         } else if (op == "mousemove") {
             const int dx = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : 0;
             const int dy = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 0;
             ui::inject_raw_mouse_move(dx, dy);
+            ++g_pc;
+        } else if (op == "forcefocus") {
+            ui::force_foreground();
+            qa_log("forcefocus requested");
+            ++g_pc;
+        } else if (op == "clickat") {
+            if (ins.args.size() >= 2) {
+                const int x = std::atoi(ins.args[0].c_str());
+                const int y = std::atoi(ins.args[1].c_str());
+                const int button = (ins.args.size() > 2 && lower(ins.args[2]) == "right") ? 1 : 0;
+                ui::inject_os_click(x, y, button, 0);
+                char b[96];
+                std::snprintf(b, sizeof(b), "clickat (%d,%d) %s", x, y, button ? "right" : "left");
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "room") {
+            if (!ins.args.empty()) {
+                const int target = std::atoi(ins.args[0].c_str());
+                const bool ok = game::request_room_change(target);
+                char b[96];
+                std::snprintf(b, sizeof(b), "room -> %d (%s)", target, ok ? "written" : "failed");
+                qa_log(b);
+            }
             ++g_pc;
         } else if (op == "shot") {
             if (!ins.args.empty() && g_shot_cb) {
@@ -367,15 +404,23 @@ void run_script_tick(int frame_counter) {
             }
             ++g_pc;
         } else if (op == "status") {
-            char b[256];
+            uint32_t kb_reads = 0, mouse_reads = 0;
+            ui::get_fake_raw_stats(kb_reads, mouse_reads);
+            char b[420];
+            int d_has_focus = 0, d_fg = 0, d_mblk = 0, d_kblk = 0, d_cx = 0, d_cy = 0;
+            ui::get_focus_debug(d_has_focus, d_fg, d_mblk, d_kblk, d_cx, d_cy);
+            char fbuf[96];
+            std::snprintf(fbuf, sizeof(fbuf), " focus=%d fg=%d mblk=%d kblk=%d cur=(%d,%d)",
+                          d_has_focus, d_fg, d_mblk, d_kblk, d_cx, d_cy);
             std::snprintf(b, sizeof(b),
-                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d",
+                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d raw(kb=%u mouse=%u)%s",
                           snap.room_id, snap.valid ? 1 : 0, snap.local_player.found ? 1 : 0,
                           snap.local_player.x, snap.local_player.y,
                           snap.tutorial.standing ? 1 : 0, snap.tutorial.down ? 1 : 0,
                           snap.tutorial.body ? 1 : 0, snap.tutorial.effect ? 1 : 0,
                           snap.tutorial.x, snap.tutorial.y,
-                          sess.connected_peer_count(), sess.session_started() ? 1 : 0);
+                          sess.connected_peer_count(), sess.session_started() ? 1 : 0,
+                          kb_reads, mouse_reads, fbuf);
             qa_log(b);
             ++g_pc;
         } else if (op == "log") {

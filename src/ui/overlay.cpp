@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <thread>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -37,6 +39,8 @@ using fn_GetRawInputData = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
 fn_GetRawInputData p_orig_get_raw_input = nullptr;
 HRAWINPUT g_fake_raw_handle = reinterpret_cast<HRAWINPUT>(0x13370001);
 RAWINPUT  g_fake_raw_data{};
+std::atomic<uint32_t> g_fake_kb_reads{0};
+std::atomic<uint32_t> g_fake_mouse_reads{0};
 
 UINT WINAPI hook_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader) {
     if (hRawInput == g_fake_raw_handle && uiCommand == RID_INPUT && pcbSize) {
@@ -45,6 +49,8 @@ UINT WINAPI hook_GetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pDa
             return 0;
         }
         if (*pcbSize >= sizeof(RAWINPUT)) {
+            if (g_fake_raw_data.header.dwType == RIM_TYPEKEYBOARD) ++g_fake_kb_reads;
+            else if (g_fake_raw_data.header.dwType == RIM_TYPEMOUSE) ++g_fake_mouse_reads;
             std::memcpy(pData, &g_fake_raw_data, sizeof(RAWINPUT));
             return sizeof(RAWINPUT);
         }
@@ -372,12 +378,107 @@ void set_coop_screen(CoopScreen scr) {
     g_coop_screen = scr;
 }
 
-void test_click(bool down) {
+void get_focus_debug(int& has_focus, int& foreground, int& mouse_blocked, int& kb_blocked,
+                     int& cursor_x, int& cursor_y) {
+    has_focus = g_has_focus ? 1 : 0;
+    foreground = (g_hwnd && GetForegroundWindow() == g_hwnd) ? 1 : 0;
+    mouse_blocked = g_mouse_blocked ? 1 : 0;
+    kb_blocked = g_keyboard_blocked ? 1 : 0;
+    POINT pt{};
+    GetCursorPos(&pt);
+    if (g_hwnd) ScreenToClient(g_hwnd, &pt);
+    cursor_x = pt.x;
+    cursor_y = pt.y;
+}
+
+void inject_os_click(int client_x, int client_y, int button, int hold_frames) {
+    if (!core::local_autotest() || !g_hwnd || button < 0 || button > 2) return;
+    static constexpr DWORD kOsDown[3] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN,
+                                         MOUSEEVENTF_MIDDLEDOWN};
+    static constexpr DWORD kOsUp[3] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP,
+                                       MOUSEEVENTF_MIDDLEUP};
+    POINT pt{client_x, client_y};
+    ClientToScreen(g_hwnd, &pt);
+    SetCursorPos(pt.x, pt.y);
+    INPUT down{};
+    down.type = INPUT_MOUSE;
+    down.mi.dwFlags = kOsDown[button];
+    SendInput(1, &down, sizeof(down));
+    (void)hold_frames;
+    INPUT up{};
+    up.type = INPUT_MOUSE;
+    up.mi.dwFlags = kOsUp[button];
+    SendInput(1, &up, sizeof(up));
+}
+
+void force_foreground() {
+    if (!g_hwnd) return;
+    HWND h = g_hwnd;
+    std::thread([h]() {
+        const HWND fg = GetForegroundWindow();
+        const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD self_tid = GetCurrentThreadId();
+        if (fg_tid && fg_tid != self_tid) AttachThreadInput(self_tid, fg_tid, TRUE);
+        ShowWindow(h, SW_SHOW);
+        SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(h);
+        const BOOL ok = SetForegroundWindow(h);
+        SetFocus(h);
+        if (fg_tid && fg_tid != self_tid) AttachThreadInput(self_tid, fg_tid, FALSE);
+        HM2_LOG_INFO("UI", std::string("force_foreground ok=") + (ok ? "1" : "0") +
+                               " fg_match=" + (GetForegroundWindow() == h ? "1" : "0"));
+    }).detach();
+}
+
+void get_fake_raw_stats(uint32_t& kb_reads, uint32_t& mouse_reads) {
+    kb_reads = g_fake_kb_reads.load();
+    mouse_reads = g_fake_mouse_reads.load();
+}
+
+void inject_raw_mouse_button(int button, bool down) {
     if (!core::local_autotest() || !g_hwnd || !g_orig_wndproc) return;
+    if (button < 0 || button > 2) return;
+    static constexpr USHORT kRawDown[3] = {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
+                                           RI_MOUSE_MIDDLE_BUTTON_DOWN};
+    static constexpr USHORT kRawUp[3] = {RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP,
+                                         RI_MOUSE_MIDDLE_BUTTON_UP};
+    static constexpr DWORD kOsDown[3] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN,
+                                         MOUSEEVENTF_MIDDLEDOWN};
+    static constexpr DWORD kOsUp[3] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP,
+                                       MOUSEEVENTF_MIDDLEUP};
     g_fake_raw_data = {};
     g_fake_raw_data.header.dwType = RIM_TYPEMOUSE;
     g_fake_raw_data.header.dwSize = sizeof(RAWINPUT);
-    g_fake_raw_data.data.mouse.usButtonFlags = down ? RI_MOUSE_LEFT_BUTTON_DOWN : RI_MOUSE_LEFT_BUTTON_UP;
+    g_fake_raw_data.data.mouse.usButtonFlags = down ? kRawDown[button] : kRawUp[button];
+    CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
+    // SDL2 drops window-level mouse buttons until the window really has mouse focus
+    // and OS input, so synthesize a genuine OS mouse event over the client area.
+    if (down) {
+        RECT rc{};
+        GetClientRect(g_hwnd, &rc);
+        POINT pt{(rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2};
+        ClientToScreen(g_hwnd, &pt);
+        SetCursorPos(pt.x, pt.y);
+    }
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = down ? kOsDown[button] : kOsUp[button];
+    SendInput(1, &in, sizeof(in));
+}
+
+void test_click(bool down) {
+    inject_raw_mouse_button(0, down);
+}
+
+void inject_raw_mouse_wheel(int notches) {
+    if (!core::local_autotest() || !g_hwnd || !g_orig_wndproc || notches == 0) return;
+    if (notches > 10) notches = 10;
+    if (notches < -10) notches = -10;
+    g_fake_raw_data = {};
+    g_fake_raw_data.header.dwType = RIM_TYPEMOUSE;
+    g_fake_raw_data.header.dwSize = sizeof(RAWINPUT);
+    g_fake_raw_data.data.mouse.usButtonFlags = RI_MOUSE_WHEEL;
+    g_fake_raw_data.data.mouse.usButtonData = static_cast<USHORT>(static_cast<SHORT>(notches * WHEEL_DELTA));
     CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
 }
 
@@ -390,6 +491,11 @@ void inject_raw_mouse_move(int dx, int dy) {
     g_fake_raw_data.data.mouse.lLastX = dx;
     g_fake_raw_data.data.mouse.lLastY = dy;
     CallWindowProcW(g_orig_wndproc, g_hwnd, WM_INPUT, RIM_INPUT, reinterpret_cast<LPARAM>(g_fake_raw_handle));
+    // Give SDL2 a window-level mouse sample so its mouse focus follows the client area.
+    RECT rc{};
+    GetClientRect(g_hwnd, &rc);
+    const LPARAM mv = MAKELPARAM((rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2);
+    CallWindowProcW(g_orig_wndproc, g_hwnd, WM_MOUSEMOVE, 0, mv);
 }
 
 void inject_raw_key(uint16_t vk, bool down) {
