@@ -2,6 +2,15 @@
 
 ## 1.1.0 development (unreleased)
 
+### 1.1.0-dev.3
+
+- Added opt-in QA script driver (`-coop_script <file>`): synthetic keys/mouse/click, frame and room waits, `walkto` autopilot, world dump and raw GML `InstanceState` slot dump (`state`, `stateall`). Inactive without the flag; used to drive live Sandboxie instances through the native menu (`386 → 265 → 0 → 118 → 7 → 2`) and finish the first tutorial encounter (`obj 41 → 78 → 51/52`). See [docs/DEV3.md](docs/DEV3.md).
+- Added acked control queue for `RoomFlow`/`StoryEvent` (retry 150 ms, up to 128 commands, `ControlAck` = 17), host-authoritative door ownership, localhost-only UDP policy (`-coop_localhost`, port 1024–65527) and client-side tutorial assist (synthetic `SPACE` within 27 px of the stunned enemy when the partner has finished the encounter).
+- Protocol version bumped to **3**; all peers must run the same build. CTest suite now has 13 targets (`network`, `two_process_net`, `two_process_net_loss`, `four_process_net`, `localhost_mode`, `tutorial_combat`, ...).
+- Combat sync (enemies, damage, weapons, deaths) and campaign triggers are still not implemented; dev.3 is a development build, not a release.
+
+### Earlier 1.1.0 development notes
+
 - Preserved the original room-step return contract and guarded both room-state writes before applying a transition; added standalone coverage for accepted and skipped overrides (`0ff52dd`, `94e08a7`).
 - Added diagnostics around applied client room transitions (`29f23f2`). This is observability, not a confirmed campaign-start fix.
 - Added guarded dual-instance staging and reporting for save routing and launch blockers (`983d7c9`, `a25c135`). Staging is not evidence that Steam supports a second local instance or that separate executable folders isolate saves.

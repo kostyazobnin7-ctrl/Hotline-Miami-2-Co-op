@@ -69,11 +69,13 @@ uint16_t vk_from_name(const std::string& name) {
     if (n == "space") return VK_SPACE;
     if (n == "enter" || n == "return") return VK_RETURN;
     if (n == "esc" || n == "escape") return VK_ESCAPE;
-    if (n == "shift" || n == "lshift") return VK_LSHIFT;
-    if (n == "rshift") return VK_RSHIFT;
-    if (n == "ctrl" || n == "lctrl") return VK_LCONTROL;
-    if (n == "rctrl") return VK_RCONTROL;
-    if (n == "alt" || n == "lalt") return VK_LMENU;
+    // RawInput delivers generic VK_SHIFT/VK_CONTROL/VK_MENU for modifier keys;
+    // the left/right side is encoded in MakeCode (0x2A, 0x1D, 0x38).
+    if (n == "shift" || n == "lshift") return VK_SHIFT;
+    if (n == "rshift") return VK_SHIFT;
+    if (n == "ctrl" || n == "lctrl") return VK_CONTROL;
+    if (n == "rctrl") return VK_CONTROL;
+    if (n == "alt" || n == "lalt") return VK_MENU;
     if (n == "tab") return VK_TAB;
     if (n == "back" || n == "backspace") return VK_BACK;
     if (n == "up") return VK_UP;
@@ -225,6 +227,20 @@ void run_script_tick(int frame_counter) {
                 g_timer = -1; ++g_pc; continue;
             }
             return;
+        } else if (op == "waitroomnot") {
+            const int room = ins.args.empty() ? 0 : std::atoi(ins.args[0].c_str());
+            const int maxf = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 600;
+            if (snap.valid && snap.room_id != room) {
+                g_timer = -1; ++g_pc; continue;
+            }
+            if (g_timer < 0) g_timer = maxf;
+            if (--g_timer <= 0) {
+                char b[128];
+                std::snprintf(b, sizeof(b), "waitroomnot %d TIMEOUT room=%d", room, snap.room_id);
+                qa_log(b);
+                g_timer = -1; ++g_pc; continue;
+            }
+            return;
         } else if (op == "waitplayer") {
             const int maxf = ins.args.empty() ? 3600 : std::atoi(ins.args[0].c_str());
             if (snap.valid && snap.local_player.found) {
@@ -274,6 +290,27 @@ void run_script_tick(int frame_counter) {
                     g_key_releases.push_back({vk, hold < 1 ? 1 : hold});
                 } else {
                     qa_log(op + ": unknown name " + ins.args[0]);
+                }
+            }
+            ++g_pc;
+        } else if (op == "syskey") {
+            // Real OS-level key event (keybd_event) for keys the game reads via
+            // system keyboard state instead of RawInput (e.g. Shift).
+            if (ins.args.size() >= 2) {
+                const std::string n = lower(ins.args[0]);
+                uint16_t vk = 0;
+                if (n == "shift" || n == "lshift") vk = VK_LSHIFT;
+                else if (n == "rshift") vk = VK_RSHIFT;
+                else if (n == "ctrl" || n == "lctrl") vk = VK_LCONTROL;
+                else if (n == "alt" || n == "lalt") vk = VK_LMENU;
+                else vk = vk_from_name(n);
+                if (vk) {
+                    const bool down = lower(ins.args[1]) == "down";
+                    const UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) & 0xFF;
+                    keybd_event(static_cast<BYTE>(vk), static_cast<BYTE>(scan),
+                                down ? 0 : KEYEVENTF_KEYUP, 0);
+                } else {
+                    qa_log("syskey: unknown name " + ins.args[0]);
                 }
             }
             ++g_pc;
