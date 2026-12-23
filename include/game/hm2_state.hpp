@@ -33,6 +33,14 @@ struct DoorState {
     float   angle = 0.0f;
 };
 
+struct EnemyState {
+    int32_t instance_id  = 0;
+    int32_t object_index = -1;
+    float   x = 0.0f;
+    float   y = 0.0f;
+    float   angle = 0.0f;
+};
+
 struct GameSnapshot {
     bool        valid = false;
     int32_t     room_id = -1;
@@ -54,6 +62,15 @@ void dump_instance_states_all(int max_slots);
 std::string describe_campaign_state();
 std::vector<DoorState> read_world_doors();
 int apply_world_doors(const std::vector<DoorState>& remote_doors);
+// Combat enemies: active instances of the enemy parent family (parent 1337).
+std::vector<EnemyState> read_world_enemies();
+int apply_world_enemies(const std::vector<EnemyState>& remote_enemies);
+// 1 = matched active enemy instance and wrote flag slot (0: +0xD4, 1: +0xD5).
+int set_world_enemy_flag(int32_t object_index, int slot, uint8_t value);
+// Deactivates one active combat enemy matched by instance id (fallback: same
+// object type within 48 px). Returns 1 when a flag was written.
+int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, float y);
+void dump_world_enemies();
 
 using RoomPreStepCb = void(*)(int32_t cur_room, int32_t& out_override_room, bool& out_force_restart);
 using RoomPostStepCb = void(*)(int32_t new_room, bool transitioned);

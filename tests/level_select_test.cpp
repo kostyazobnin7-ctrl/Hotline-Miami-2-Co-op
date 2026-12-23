@@ -12,7 +12,7 @@ using ui::LevelAction;
 
 constexpr auto legacy = LevelPlan::Continue;
 constexpr auto manual = LevelPlan::NativeMenu;
-static_assert(NET_PROTO_VERSION == 3 && sizeof(LobbyStatePayload) == 132);
+static_assert(NET_PROTO_VERSION == 4 && sizeof(LobbyStatePayload) == 132);
 static_assert(offsetof(LobbyStatePayload, level_plan) == 2 && offsetof(LobbyStatePayload, entries) == 4);
 static_assert(offsetof(LobbyStatePayload, lobby_generation) == 124);
 static_assert(sizeof(ReadyPayload) == 1 && sizeof(StartPayload) == 8);

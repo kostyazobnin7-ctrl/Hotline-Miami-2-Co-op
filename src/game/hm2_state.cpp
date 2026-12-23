@@ -577,4 +577,222 @@ int apply_world_doors(const std::vector<DoorState>& remote_doors) {
     return updated;
 }
 
+std::vector<EnemyState> read_world_enemies() {
+    std::vector<EnemyState> enemies;
+    if (!g_exe_base) return enemies;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return enemies;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if (par1c == 1337 || obj18 == 1337) {
+                EnemyState e{};
+                safe_read(cur + 0x14, e.instance_id);
+                e.object_index = obj18;
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+                e.x = static_cast<float>(dx);
+                e.y = static_cast<float>(dy);
+                uintptr_t st = 0;
+                safe_read(cur + 0x10, st);
+                e.angle = st ? static_cast<float>(read_gml_real(st, 0x28 + 13 * 16)) : 0.0f;
+                enemies.push_back(e);
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return enemies;
+}
+
+int apply_world_enemies(const std::vector<EnemyState>& remote_enemies) {
+    if (!g_exe_base || remote_enemies.empty()) return 0;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return 0;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+
+    struct LocalEnemy {
+        uintptr_t node;
+        uintptr_t st;
+        int32_t id;
+        int32_t obj;
+        float x, y;
+        bool matched;
+    };
+    std::vector<LocalEnemy> locals;
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if (par1c == 1337 || obj18 == 1337) {
+                LocalEnemy le{};
+                le.node = cur;
+                safe_read(cur + 0x10, le.st);
+                safe_read(cur + 0x14, le.id);
+                le.obj = obj18;
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+                le.x = static_cast<float>(dx);
+                le.y = static_cast<float>(dy);
+                locals.push_back(le);
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+
+    int updated = 0;
+    for (const auto& re : remote_enemies) {
+        if (!std::isfinite(re.x) || !std::isfinite(re.y) || !std::isfinite(re.angle)) continue;
+        LocalEnemy* target = nullptr;
+        for (auto& le : locals) {
+            if (!le.matched && le.id == re.instance_id) { target = &le; break; }
+        }
+        if (!target) {
+            // Fallback when instance IDs differ: same object type and near the
+            // last known position.
+            for (auto& le : locals) {
+                if (le.matched || le.obj != re.object_index) continue;
+                const float ddx = le.x - re.x, ddy = le.y - re.y;
+                if (ddx * ddx + ddy * ddy <= 48.0f * 48.0f) { target = &le; break; }
+            }
+        }
+        if (!target) continue;
+        target->matched = true;
+        bool wrote = false;
+        if (is_writable(reinterpret_cast<void*>(target->node + 0x60), sizeof(double))) {
+            *reinterpret_cast<double*>(target->node + 0x60) = static_cast<double>(re.x);
+            wrote = true;
+        }
+        if (is_writable(reinterpret_cast<void*>(target->node + 0x68), sizeof(double))) {
+            *reinterpret_cast<double*>(target->node + 0x68) = static_cast<double>(re.y);
+            wrote = true;
+        }
+        if (target->st) {
+            write_gml_real(target->st, 0x28 + 41 * 16, static_cast<double>(re.x));
+            write_gml_real(target->st, 0x28 + 44 * 16, static_cast<double>(re.y));
+            write_gml_real(target->st, 0x28 + 13 * 16, static_cast<double>(re.angle));
+        }
+        if (wrote) ++updated;
+    }
+    return updated;
+}
+
+int set_world_enemy_flag(int32_t object_index, int slot, uint8_t value) {
+    if (!g_exe_base) return 0;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return 0;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    const size_t flag_off = slot == 1 ? 0xD5 : 0xD4;
+    int changed = 0;
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            const bool enemy = (par1c == 1337 || obj18 == 1337);
+            if (enemy && (object_index < 0 || obj18 == object_index)) {
+                if (is_writable(reinterpret_cast<void*>(cur + flag_off), 1)) {
+                    *reinterpret_cast<uint8_t*>(cur + flag_off) = value;
+                    ++changed;
+                }
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return changed;
+}
+
+int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, float y) {
+    if (!g_exe_base) return 0;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return 0;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uintptr_t fallback = 0;
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100, id14 = 0;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            safe_read(cur + 0x14, id14);
+            if (par1c == 1337 || obj18 == 1337) {
+                if (instance_id > 0 && id14 == instance_id) {
+                    if (is_writable(reinterpret_cast<void*>(cur + 0xD4), 1)) {
+                        *reinterpret_cast<uint8_t*>(cur + 0xD4) = 1;
+                        return 1;
+                    }
+                    return 0;
+                }
+                if (!fallback && obj18 == object_index) {
+                    double dx = 0.0, dy = 0.0;
+                    safe_read(cur + 0x60, dx);
+                    safe_read(cur + 0x68, dy);
+                    const float ddx = static_cast<float>(dx) - x;
+                    const float ddy = static_cast<float>(dy) - y;
+                    if (ddx * ddx + ddy * ddy <= 48.0f * 48.0f) fallback = cur;
+                }
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    if (fallback && is_writable(reinterpret_cast<void*>(fallback + 0xD4), 1)) {
+        *reinterpret_cast<uint8_t*>(fallback + 0xD4) = 1;
+        return 1;
+    }
+    return 0;
+}
+
+void dump_world_enemies() {
+    const auto enemies = read_world_enemies();
+    char hdr[96];
+    std::snprintf(hdr, sizeof(hdr), "Enemies active=%zu", enemies.size());
+    HM2_LOG_INFO("ENEMY", hdr);
+    for (const auto& e : enemies) {
+        char line[128];
+        std::snprintf(line, sizeof(line), " id=%d obj=%d pos=(%.1f,%.1f) ang=%.1f",
+                      e.instance_id, e.object_index, e.x, e.y, e.angle);
+        HM2_LOG_INFO("ENEMY", line);
+    }
+}
+
 } // namespace hm2coop::game

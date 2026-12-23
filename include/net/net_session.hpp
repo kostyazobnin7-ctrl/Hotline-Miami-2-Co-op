@@ -79,6 +79,11 @@ public:
     void send_save_sync(const std::vector<uint8_t>& data, uint32_t crc32);
     bool consume_received_save(std::vector<uint8_t>& out_data, uint32_t& out_crc);
     uint32_t save_acks_received() const { return save_acks_recv_; }
+    void send_enemy_sync(const EnemySyncPayload& es);
+    bool consume_pending_enemy_sync(EnemySyncPayload& out);
+    uint32_t enemy_sync_recv_count() const { return enemy_sync_recv_; }
+    void send_combat_event(const CombatEventPayload& ev);
+    bool consume_pending_combat_event(CombatEventPayload& out);
 
     Role role() const { return role_; }
     ConnectionState state() const { return state_; }
@@ -110,6 +115,8 @@ private:
 
     void handle_save_sync(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void handle_save_ack(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
+    void handle_enemy_sync(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
+    void handle_combat_event(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms);
     void broadcast_lobby_state();
 
     int find_peer_by_endpoint(const Endpoint& ep) const;
@@ -170,6 +177,12 @@ private:
     uint16_t recv_save_total_chunks_ = 0;
     bool has_received_save_ = false;
     uint32_t save_acks_recv_ = 0;
+
+    uint32_t enemy_sync_seq_ = 0;
+    uint32_t enemy_sync_recv_ = 0;
+    bool has_pending_enemy_sync_ = false;
+    EnemySyncPayload pending_enemy_sync_{};
+    std::deque<CombatEventPayload> combat_inbox_;
 };
 
 } // namespace hm2coop::net

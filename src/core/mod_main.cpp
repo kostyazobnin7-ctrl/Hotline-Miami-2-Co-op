@@ -317,6 +317,178 @@ void process_present_frame(IDirect3DDevice9* dev) {
             }
         }
 
+        // Host-authoritative enemy snapshots (10 Hz) and client application.
+        if (g_net_session.role() == net::Role::Host && g_net_session.session_started() &&
+            gsnap.valid && gsnap.room_id > 0 && gsnap.local_player.found) {
+            static uint32_t last_enemy_send_ms = 0;
+            if (last_enemy_send_ms == 0 || now_ms - last_enemy_send_ms >= 100) {
+                last_enemy_send_ms = now_ms;
+                const auto enemies = game::read_world_enemies();
+                net::EnemySyncPayload es{};
+                es.room_id = gsnap.room_id;
+                es.host_tick = static_cast<uint32_t>(frame_cnt);
+                es.count = static_cast<uint32_t>(std::min<size_t>(enemies.size(), net::MAX_SYNC_ENEMIES));
+                for (uint32_t i = 0; i < es.count; ++i) {
+                    es.enemies[i].instance_id = enemies[i].instance_id;
+                    es.enemies[i].object_index = enemies[i].object_index;
+                    es.enemies[i].x = enemies[i].x;
+                    es.enemies[i].y = enemies[i].y;
+                    es.enemies[i].angle = enemies[i].angle;
+                }
+                g_net_session.send_enemy_sync(es);
+                static bool logged_host_enemies = false;
+                if (!logged_host_enemies && es.count > 0) {
+                    logged_host_enemies = true;
+                    HM2_LOG_INFO("COMBAT", "Host broadcasting enemies room=" + std::to_string(es.room_id) +
+                                 " count=" + std::to_string(es.count));
+                }
+            }
+            // Client-reported engagement removes that host-owned enemy for everyone.
+            net::CombatEventPayload ev{};
+            while (g_net_session.consume_pending_combat_event(ev)) {
+                if (ev.room_id != gsnap.room_id) continue;
+                const int down = game::deactivate_world_enemy(ev.instance_id, ev.object_index, ev.x, ev.y);
+                HM2_LOG_INFO("COMBAT", "Host applied client event kind=" + std::to_string(ev.kind) +
+                             " enemy=" + std::to_string(ev.instance_id) + " room=" + std::to_string(ev.room_id) +
+                             (down ? " deactivated=1" : " deactivated=0"));
+            }
+        } else if (g_net_session.role() == net::Role::Client && g_net_session.session_started()) {
+            static uint32_t last_apply_log_ms = 0;
+            static int32_t snap_room = -1;
+            static uint32_t snap_ms = 0;
+            static bool snap_truncated = false;
+            static std::vector<game::EnemyState> snap_enemies;
+            static std::vector<game::EnemyState> prev_local;
+            static int32_t tracked_room = -1;
+            struct PendingKillReport {
+                int32_t instance_id;
+                int32_t object_index;
+                float x;
+                float y;
+                uint32_t started_ms;
+                uint32_t last_sent_ms;
+            };
+            static std::vector<PendingKillReport> pending_reports;
+            if (!gsnap.valid || gsnap.room_id <= 0 || !gsnap.local_player.found) {
+                prev_local.clear();
+                pending_reports.clear();
+                tracked_room = gsnap.valid ? gsnap.room_id : -1;
+            } else {
+                if (tracked_room != gsnap.room_id) {
+                    tracked_room = gsnap.room_id;
+                    prev_local.clear();
+                    pending_reports.clear();
+                    snap_enemies.clear();
+                    snap_room = -1;
+                    snap_ms = 0;
+                    snap_truncated = false;
+                }
+                const auto locals_now = game::read_world_enemies();
+
+                // 1) Local kill/knockdown detection -> pending report to host.
+                if (snap_room == gsnap.room_id && snap_ms != 0 && now_ms - snap_ms < 1000) {
+                    for (const auto& prev : prev_local) {
+                        bool still_local = false;
+                        for (const auto& cur : locals_now)
+                            if (cur.instance_id == prev.instance_id) { still_local = true; break; }
+                        if (still_local) continue;
+                        bool host_alive = false;
+                        for (const auto& he : snap_enemies)
+                            if (he.instance_id == prev.instance_id) { host_alive = true; break; }
+                        if (!host_alive) continue;
+                        const float ddx = prev.x - gsnap.local_player.x, ddy = prev.y - gsnap.local_player.y;
+                        if (ddx * ddx + ddy * ddy > 110.0f * 110.0f) continue;
+                        bool already = false;
+                        for (const auto& pr : pending_reports)
+                            if (pr.instance_id == prev.instance_id) { already = true; break; }
+                        if (already) continue;
+                        pending_reports.push_back({prev.instance_id, prev.object_index, prev.x, prev.y, now_ms, 0});
+                    }
+                }
+
+                // 2) Apply the newest host snapshot.
+                net::EnemySyncPayload es{};
+                if (g_net_session.consume_pending_enemy_sync(es) && es.room_id == gsnap.room_id) {
+                    snap_enemies.clear();
+                    for (uint32_t i = 0; i < es.count; ++i) {
+                        game::EnemyState st{};
+                        st.instance_id = es.enemies[i].instance_id;
+                        st.object_index = es.enemies[i].object_index;
+                        st.x = es.enemies[i].x;
+                        st.y = es.enemies[i].y;
+                        st.angle = es.enemies[i].angle;
+                        snap_enemies.push_back(st);
+                    }
+                    snap_room = es.room_id;
+                    snap_ms = now_ms;
+                    snap_truncated = es.count >= net::MAX_SYNC_ENEMIES;
+                    const int updated = game::apply_world_enemies(snap_enemies);
+                    if (last_apply_log_ms == 0 || now_ms - last_apply_log_ms >= 1500) {
+                        last_apply_log_ms = now_ms;
+                        HM2_LOG_INFO("COMBAT", "EnemySync applied " + std::to_string(updated) + "/" +
+                                     std::to_string(snap_enemies.size()) + " room=" + std::to_string(es.room_id) +
+                                     " seq=" + std::to_string(es.seq));
+                    }
+                }
+
+                // 3) Retry kill reports until the host snapshot drops that enemy (or 3 s).
+                const bool fresh_snapshot = snap_room == gsnap.room_id && snap_ms != 0 && now_ms - snap_ms < 1000;
+                for (auto it = pending_reports.begin(); it != pending_reports.end();) {
+                    bool host_has = false;
+                    for (const auto& he : snap_enemies)
+                        if (he.instance_id == it->instance_id) { host_has = true; break; }
+                    if (fresh_snapshot && !host_has) {
+                        it = pending_reports.erase(it);
+                        continue;
+                    }
+                    if (now_ms - it->started_ms > 3000) {
+                        HM2_LOG_INFO("COMBAT", "Client kill report timed out enemy=" + std::to_string(it->instance_id));
+                        it = pending_reports.erase(it);
+                        continue;
+                    }
+                    if (it->last_sent_ms == 0 || now_ms - it->last_sent_ms >= 160) {
+                        const bool first_send = it->last_sent_ms == 0;
+                        net::CombatEventPayload ce{};
+                        ce.room_id = gsnap.room_id;
+                        ce.instance_id = it->instance_id;
+                        ce.object_index = it->object_index;
+                        ce.x = it->x;
+                        ce.y = it->y;
+                        ce.kind = static_cast<uint8_t>(net::CombatEventType::Kill);
+                        g_net_session.send_combat_event(ce);
+                        it->last_sent_ms = now_ms;
+                        if (first_send) {
+                            HM2_LOG_INFO("COMBAT", "Client reported enemy=" + std::to_string(it->instance_id) +
+                                         " obj=" + std::to_string(it->object_index) +
+                                         " room=" + std::to_string(ce.room_id));
+                        }
+                    }
+                    ++it;
+                }
+
+                // 4) Local enemies absent from a fresh host snapshot were removed by host.
+                if (fresh_snapshot && !snap_truncated) {
+                    for (const auto& loc : locals_now) {
+                        bool listed = false;
+                        for (const auto& he : snap_enemies)
+                            if (he.instance_id == loc.instance_id) { listed = true; break; }
+                        if (listed) continue;
+                        bool pending_local = false;
+                        for (const auto& pr : pending_reports)
+                            if (pr.instance_id == loc.instance_id) { pending_local = true; break; }
+                        if (pending_local) continue;
+                        const int down = game::deactivate_world_enemy(loc.instance_id, loc.object_index, loc.x, loc.y);
+                        if (down) {
+                            HM2_LOG_INFO("COMBAT", "Client suppressed enemy=" + std::to_string(loc.instance_id) +
+                                         " obj=" + std::to_string(loc.object_index) + " (removed on host)");
+                            break;
+                        }
+                    }
+                }
+                prev_local = game::read_world_enemies();
+            }
+        }
+
         for (const auto& p : g_net_session.peers()) {
             if (p.occupied && p.has_state && p.player_id != g_net_session.local_player_id()) {
                 g_interpolator.push_snapshot(p.player_id, now_ms, p.last_state);

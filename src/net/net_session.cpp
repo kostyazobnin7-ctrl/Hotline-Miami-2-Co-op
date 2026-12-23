@@ -108,6 +108,11 @@ void NetSession::stop() {
     received_serial_ = 0;
     own_sample_ = {};
     has_pending_doors_ = false;
+    enemy_sync_seq_ = 0;
+    enemy_sync_recv_ = 0;
+    has_pending_enemy_sync_ = false;
+    pending_enemy_sync_ = {};
+    combat_inbox_.clear();
 }
 
 void NetSession::send_raw(const Endpoint& dst, MsgType type, const void* payload, size_t plen) {
@@ -245,6 +250,8 @@ void NetSession::handle_packet(const Endpoint& src, const uint8_t* data, size_t 
         case MsgType::StoryEvent:
         case MsgType::ControlAck: receive_control(src, type, payload, plen, now_ms); break;
         case MsgType::Doors:       handle_doors(src, payload, plen, now_ms); break;
+        case MsgType::EnemySync:   handle_enemy_sync(src, payload, plen, now_ms); break;
+        case MsgType::CombatEvent: handle_combat_event(src, payload, plen, now_ms); break;
 
         case MsgType::SaveSync:    handle_save_sync(src, payload, plen, now_ms); break;
         case MsgType::SaveAck:     handle_save_ack(src, payload, plen, now_ms); break;
@@ -819,6 +826,73 @@ void NetSession::handle_save_ack(const Endpoint& src, const uint8_t* payload, si
     if (idx <= 0) return;
     peers_[idx].last_recv_ms = now_ms;
     ++save_acks_recv_;
+}
+
+void NetSession::send_enemy_sync(const EnemySyncPayload& es) {
+    if (role_ != Role::Host || state_ != ConnectionState::Connected || !session_started_) return;
+    if (es.room_id <= 0 || es.count > MAX_SYNC_ENEMIES) return;
+    EnemySyncPayload out = es;
+    out.seq = ++enemy_sync_seq_;
+    for (size_t i = 1; i < peers_.size(); ++i) {
+        if (peers_[i].occupied) send_raw(peers_[i].ep, MsgType::EnemySync, &out, sizeof(out));
+    }
+}
+
+bool NetSession::consume_pending_enemy_sync(EnemySyncPayload& out) {
+    if (!has_pending_enemy_sync_) return false;
+    out = pending_enemy_sync_;
+    has_pending_enemy_sync_ = false;
+    return true;
+}
+
+void NetSession::handle_enemy_sync(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
+    if (role_ != Role::Client || !(src == host_ep_) || state_ != ConnectionState::Connected ||
+        !session_started_ || plen != sizeof(EnemySyncPayload)) return;
+    EnemySyncPayload es{};
+    std::memcpy(&es, payload, sizeof(es));
+    if (es.room_id <= 0 || es.count > MAX_SYNC_ENEMIES) return;
+    for (uint32_t i = 0; i < es.count; ++i) {
+        const auto& e = es.enemies[i];
+        if (e.instance_id <= 0 || e.object_index < 0 ||
+            !std::isfinite(e.x) || !std::isfinite(e.y) || !std::isfinite(e.angle) ||
+            std::fabs(e.x) > 1.0e6f || std::fabs(e.y) > 1.0e6f || std::fabs(e.angle) > 1.0e5f) return;
+    }
+    if (has_pending_enemy_sync_ && !newest(es.seq, pending_enemy_sync_.seq)) return;
+    pending_enemy_sync_ = es;
+    has_pending_enemy_sync_ = true;
+    ++enemy_sync_recv_;
+    peers_[0].last_recv_ms = now_ms;
+}
+
+void NetSession::send_combat_event(const CombatEventPayload& ev) {
+    if (role_ != Role::Client || state_ != ConnectionState::Connected || !session_started_) return;
+    if (ev.room_id <= 0 || ev.instance_id <= 0 || ev.kind < 1 || ev.kind > 3 ||
+        !std::isfinite(ev.x) || !std::isfinite(ev.y)) return;
+    send_raw(host_ep_, MsgType::CombatEvent, &ev, sizeof(ev));
+}
+
+void NetSession::handle_combat_event(const Endpoint& src, const uint8_t* payload, size_t plen, uint32_t now_ms) {
+    if (role_ != Role::Host || state_ != ConnectionState::Connected || !session_started_ ||
+        plen != sizeof(CombatEventPayload)) return;
+    const int idx = find_peer_by_endpoint(src);
+    if (idx <= 0) return;
+    CombatEventPayload ev{};
+    std::memcpy(&ev, payload, sizeof(ev));
+    if (ev.room_id <= 0 || ev.room_id != static_cast<int32_t>(own_sample_.room_id)) return;
+    if (ev.instance_id <= 0 || ev.kind < 1 || ev.kind > 3 ||
+        !std::isfinite(ev.x) || !std::isfinite(ev.y)) return;
+    peers_[idx].last_recv_ms = now_ms;
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    if (combat_inbox_.size() >= 32) combat_inbox_.pop_front();
+    combat_inbox_.push_back(ev);
+}
+
+bool NetSession::consume_pending_combat_event(CombatEventPayload& out) {
+    std::lock_guard<std::mutex> lk(flow_mtx_);
+    if (combat_inbox_.empty()) return false;
+    out = combat_inbox_.front();
+    combat_inbox_.pop_front();
+    return true;
 }
 
 int NetSession::find_peer_by_endpoint(const Endpoint& ep) const {

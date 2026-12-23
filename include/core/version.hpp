@@ -4,8 +4,8 @@
 namespace hm2coop {
 
 inline constexpr const char* MOD_NAME = "HM2 Co-op";
-inline constexpr const char* MOD_VERSION = "1.1.0-dev.3";
-inline constexpr uint16_t NET_PROTO_VERSION = 3;
+inline constexpr const char* MOD_VERSION = "1.1.0-dev.4";
+inline constexpr uint16_t NET_PROTO_VERSION = 4;
 inline constexpr uint16_t DEFAULT_PORT = 47800;
 inline constexpr uint8_t MAX_PLAYERS = 4;
 

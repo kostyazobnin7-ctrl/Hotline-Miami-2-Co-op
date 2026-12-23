@@ -31,7 +31,9 @@ enum class MsgType : uint8_t {
     SaveSync    = 14,
     SaveAck     = 15,
     LobbyMask   = 16,
-    ControlAck  = 17
+    ControlAck  = 17,
+    EnemySync   = 18,
+    CombatEvent = 19
 };
 
 enum class RejectReason : uint8_t {
@@ -145,6 +147,43 @@ struct RoomFlowPayload {
 };
 
 inline constexpr size_t MAX_SYNC_DOORS = 32;
+inline constexpr size_t MAX_SYNC_ENEMIES = 24;
+
+// Host-authoritative snapshot of active combat enemies (parent 1337 family).
+struct EnemyNetEntry {
+    int32_t instance_id;
+    int32_t object_index;
+    float   x;
+    float   y;
+    float   angle;
+    uint8_t state;      // 0 = active
+    uint8_t reserved[3];
+};
+
+struct EnemySyncPayload {
+    int32_t        room_id;
+    uint32_t       seq;
+    uint32_t       host_tick;
+    uint32_t       count;
+    EnemyNetEntry  enemies[MAX_SYNC_ENEMIES];
+};
+
+// Client-reported engagement with a host-tracked enemy.
+enum class CombatEventType : uint8_t {
+    Hit      = 1,
+    Knockout = 2,
+    Kill     = 3
+};
+
+struct CombatEventPayload {
+    int32_t  room_id;
+    int32_t  instance_id;
+    int32_t  object_index;
+    float    x;
+    float    y;
+    uint8_t  kind;      // CombatEventType
+    uint8_t  reserved[3];
+};
 
 struct DoorNetEntry {
     float   x;

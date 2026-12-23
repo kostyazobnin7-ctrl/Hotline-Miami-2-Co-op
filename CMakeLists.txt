@@ -156,3 +156,7 @@ set_tests_properties(localhost_mode PROPERTIES TIMEOUT 20)
 add_executable(hm2_tutorial_test tests/tutorial_test.cpp)
 target_include_directories(hm2_tutorial_test PRIVATE include)
 add_test(NAME tutorial_combat COMMAND hm2_tutorial_test)
+
+add_executable(hm2_enemy_sync_test tests/enemy_sync_test.cpp)
+target_link_libraries(hm2_enemy_sync_test PRIVATE hm2_net)
+add_test(NAME enemy_sync COMMAND hm2_enemy_sync_test)

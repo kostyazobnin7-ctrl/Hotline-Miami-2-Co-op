@@ -403,6 +403,19 @@ void run_script_tick(int frame_counter) {
                 return;
             }
             ++g_pc;
+        } else if (op == "enemies") {
+            game::dump_world_enemies();
+            ++g_pc;
+        } else if (op == "deact") {
+            // QA experiment: write active-flag slot on enemy instances of obj.
+            const int obj = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            const int slot = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 0;
+            const int val = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 1;
+            const int n = game::set_world_enemy_flag(obj, slot, static_cast<uint8_t>(val));
+            char b[96];
+            std::snprintf(b, sizeof(b), "deact obj=%d slot=%d val=%d changed=%d", obj, slot, val, n);
+            qa_log(b);
+            ++g_pc;
         } else if (op == "status") {
             uint32_t kb_reads = 0, mouse_reads = 0;
             ui::get_fake_raw_stats(kb_reads, mouse_reads);
@@ -413,14 +426,14 @@ void run_script_tick(int frame_counter) {
             std::snprintf(fbuf, sizeof(fbuf), " focus=%d fg=%d mblk=%d kblk=%d cur=(%d,%d)",
                           d_has_focus, d_fg, d_mblk, d_kblk, d_cx, d_cy);
             std::snprintf(b, sizeof(b),
-                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d raw(kb=%u mouse=%u)%s",
+                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d esync=%u raw(kb=%u mouse=%u)%s",
                           snap.room_id, snap.valid ? 1 : 0, snap.local_player.found ? 1 : 0,
                           snap.local_player.x, snap.local_player.y,
                           snap.tutorial.standing ? 1 : 0, snap.tutorial.down ? 1 : 0,
                           snap.tutorial.body ? 1 : 0, snap.tutorial.effect ? 1 : 0,
                           snap.tutorial.x, snap.tutorial.y,
                           sess.connected_peer_count(), sess.session_started() ? 1 : 0,
-                          kb_reads, mouse_reads, fbuf);
+                          sess.enemy_sync_recv_count(), kb_reads, mouse_reads, fbuf);
             qa_log(b);
             ++g_pc;
         } else if (op == "log") {
