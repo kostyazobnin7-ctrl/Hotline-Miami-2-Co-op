@@ -8,6 +8,9 @@ using namespace hm2coop::ui;
 
 namespace {
 constexpr uint32_t now = 4000;
+static_assert(select_room_hud_hint({}, true, false, 15) == RoomHudHint::WaitingForControl);
+static_assert(select_room_hud_hint({}, false, false, 0) == RoomHudHint::WaitingForRoom);
+static_assert(select_room_hud_hint({}, true, false, 96) == RoomHudHint::Paused);
 bool check(bool good, const char* case_name) {
     if (!good) std::fprintf(stderr, "Room HUD failed: %s\n", case_name);
     return good;
@@ -79,6 +82,31 @@ int main() {
     if (!check(no_assignment.local_room == 0 && no_assignment.players_here == 0,
                "invalid local assignment cannot claim presence")) return 17;
 
-    std::puts("Room HUD: PASS (host advisory, native arrival, freshness, identity, room and count guards)");
+    auto hint = [&](int32_t room, bool valid, bool playable) {
+        return select_room_hud_hint(client(room, valid, playable), valid, playable, room);
+    };
+    if (!check(hint(15, true, false) == RoomHudHint::WaitingForControl,
+               "room 15 intro is not the chapter picker")) return 18;
+    if (!check(hint(15, true, true) == RoomHudHint::None &&
+               hint(23, true, true) == RoomHudHint::None,
+               "known playable rooms add no waiting hint")) return 19;
+    if (!check(hint(-1, true, false) == RoomHudHint::WaitingForRoom &&
+               hint(15, false, false) == RoomHudHint::WaitingForRoom &&
+               hint(96, false, false) == RoomHudHint::WaitingForRoom,
+               "invalid or unknown room has a neutral waiting hint")) return 20;
+    for (int32_t room : {0, 7, 82, 118}) {
+        if (!check(hint(room, true, false) == RoomHudHint::UseChapterMenu &&
+                   hint(room, true, true) == RoomHudHint::WaitingForRoom,
+                   "chapter advice only on playerless front-end snapshots")) return 21;
+    }
+    for (int32_t room : {265, 384, 386}) {
+        if (!check(hint(room, true, false) == RoomHudHint::WaitingForRoom,
+                   "loading rooms are not chapter pickers")) return 22;
+    }
+    if (!check(hint(96, true, false) == RoomHudHint::Paused &&
+               hint(96, true, true) == RoomHudHint::Paused,
+               "valid pause snapshot is not the chapter picker")) return 23;
+
+    std::puts("Room HUD: PASS (host advisory, native arrival, freshness, room hints and count guards)");
     return 0;
 }

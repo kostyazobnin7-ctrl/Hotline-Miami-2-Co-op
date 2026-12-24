@@ -790,8 +790,17 @@ void render_overlay() {
             std::snprintf(hint, sizeof(hint), "CO-OP   /   Host in room %u; you in room %u.\n"
                           "Continue through the game's normal exit.", room.host_room_elsewhere, room.local_room);
         } else if (!room.local_room) {
-            std::snprintf(hint, sizeof(hint), "%s", gsnap.valid && !gsnap.local_player.found ?
-                          "CO-OP   /   Pick the same chapter on each PC" : "CO-OP   /   Waiting for your room");
+            const char* text = nullptr;
+            switch (select_room_hud_hint(room, gsnap.valid, gsnap.local_player.found, gsnap.room_id)) {
+            case RoomHudHint::None: break;
+            case RoomHudHint::WaitingForRoom: text = "CO-OP   /   Waiting for your room"; break;
+            case RoomHudHint::UseChapterMenu:
+                text = "CO-OP   /   Choose the same chapter in the game menus on each PC";
+                break;
+            case RoomHudHint::WaitingForControl: text = "CO-OP   /   Waiting for player control"; break;
+            case RoomHudHint::Paused: text = "CO-OP   /   Game paused"; break;
+            }
+            if (text) std::snprintf(hint, sizeof(hint), "%s", text);
         } else if (room.players_here != total) {
             std::snprintf(hint, sizeof(hint), "CO-OP   /   Room %u    %d of %d players",
                           room.local_room, room.players_here, total);

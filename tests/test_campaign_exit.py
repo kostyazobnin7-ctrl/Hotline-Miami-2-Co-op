@@ -200,6 +200,36 @@ class CampaignExitTest(unittest.TestCase):
             clients[0][1].write_text(body, encoding="utf-8")
             self.assert_rejected(self.invoke(host, clients))
 
+    def test_log_envelope_is_complete(self):
+        for role, verdict in (("Host", "PARTIAL"), ("P2", "HOST_ONLY")):
+            host, clients = self.files()
+            path = host if role == "Host" else clients[0][1]
+            header, *body, footer = path.read_bytes().splitlines()
+            self.assertTrue(body[-1].endswith(b"campaign:s201:end"))
+            for nl in (b"\n", b"\r\n"):
+                records = nl.join(body) + nl
+                for why, first, last, ok in (
+                    ("closed", header + nl, footer + nl, True),
+                    ("no header", b"", footer + nl, False),
+                    ("extra header", (header + nl) * 2, footer + nl, False),
+                    ("short header", header[:-2] + nl, footer + nl, False),
+                    ("missing close", header + nl, b"", False),
+                    ("no final newline", header + nl, footer, False),
+                    ("CR-only end", header + nl, footer + b"\r", False),
+                    ("short footer", header + nl, footer[:30] + nl, False),
+                    ("bad timestamp", header + nl, footer.replace(b"11:01:00.000", b"11:01:00") + nl, False),
+                    ("duplicate close", header + nl, (footer + nl) * 2, False),
+                    ("post-close", header + nl, footer + nl + body[0] + nl, False),
+                    ("before close", header + nl, b"[11:00:59.000][INF][QA] Script end" + nl + footer + nl, True),
+                ):
+                    with self.subTest(role=role, nl=nl, why=why):
+                        path.write_bytes(first + records + last)
+                        result = self.invoke(host, clients)
+                        self.assertEqual(result.returncode, 0 if ok else 1,
+                                         result.stdout + result.stderr)
+                        self.assertEqual(result.stdout.splitlines()[-1],
+                                         "SUCCESS" if ok else verdict)
+
     def test_missing_file(self):
         host, clients = self.files()
         clients[0][1].unlink()

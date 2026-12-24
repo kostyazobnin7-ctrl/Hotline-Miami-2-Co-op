@@ -1,5 +1,6 @@
 #include "core/mod_main.hpp"
 #include "core/qa_script.hpp"
+#include "core/room_flow_policy.hpp"
 #include "core/version.hpp"
 #include "diag/crash_handler.hpp"
 #include "diag/logger.hpp"
@@ -925,19 +926,20 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
         HM2_LOG_INFO("INIT", "Client pre-RoomFlow " + std::to_string(cur_room) + " -> " +
                      std::to_string(rf.room_id) + " seq=" + std::to_string(rf.flow_seq) +
                      " tid=" + std::to_string(GetCurrentThreadId()) + game::describe_campaign_state());
-        // Forcing a RoomFlow load while the client already has an active local
-        // player in a gameplay room crashes the engine on the 2->8 tutorial
-        // transition (0xC0000005, reproducible even with syncmask 15), while
-        // front-end overrides (0->118, 118->7) work. Defer such flows and let
-        // the client leave the room natively.
+        // Forced loads into gameplay/intro rooms crash the engine in GML
+        // Variant copy: 2->8 (0xC0000005 at HM2+0x15192f, even with syncmask
+        // 15) and 0->82 (s164, client dies before room 82). Only the front-end
+        // Continue chain 0->118->7 is proven safe to force; defer everything
+        // else and let the client advance through its own menu/triggers.
         const auto cur_snap = game::read_game_snapshot();
         const bool in_gameplay = cur_snap.valid && cur_snap.room_id == cur_room &&
                                  cur_snap.local_player.found;
-        if (in_gameplay && (client_sync_mask() & 32u) == 0) {
-            char dbuf[160];
+        if (should_defer_client_room_flow(cur_room, rf.room_id, in_gameplay, client_sync_mask())) {
+            char dbuf[180];
             std::snprintf(dbuf, sizeof(dbuf),
-                          "Client deferred RoomFlow: %d -> %d (seq=%u, local player active)",
-                          cur_room, rf.room_id, rf.flow_seq);
+                          "Client deferred RoomFlow: %d -> %d (seq=%u, %s)",
+                          cur_room, rf.room_id, rf.flow_seq,
+                          in_gameplay ? "local player active" : "native entry required");
             HM2_LOG_INFO("FLOW", dbuf);
             return;
         }

@@ -1,0 +1,29 @@
+name: Windows build & tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure Win32
+        run: cmake -S . -B build_ci -G "Visual Studio 17 2022" -A Win32
+
+      - name: Build Release
+        run: cmake --build build_ci --config Release --parallel 4
+
+      - name: CTest
+        run: ctest --test-dir build_ci -C Release --output-on-failure
+
+      - name: Python tests
+        run: python -B -m unittest discover -s tests -p "test_*.py" -v

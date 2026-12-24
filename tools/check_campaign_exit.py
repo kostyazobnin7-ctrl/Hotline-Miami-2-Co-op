@@ -11,6 +11,9 @@ HOST = re.compile(r"Host started on port \d{1,5} nick=.*")
 JOIN = re.compile(r"Connected to host! Assigned player_id=([1-3])")
 MEMBERSHIP = re.compile(r"Host left the session|Client slot [1-3] left|Client joined slot [1-3]: .*")
 ROOM_CHANGED = re.compile(r"Room changed -> (-?\d{1,10}) \| View0=\([^()]*\)")
+STAMP = r"[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}"
+OPEN = re.compile(r"=== HM2 Co-op Log Started \(" + STAMP + r"\) ===\r?\n")
+CLOSE = re.compile(r"=== HM2 Co-op Log Closed \(" + STAMP + r"\) ===\r?\n")
 MENU = {0, 2, 7, 8, 15, 82, 96, 118, 265, 384, 386}
 
 
@@ -18,16 +21,22 @@ def inspect(stream, role, count, tag, target):
     start, stop = ('campaign:' + tag + ':' + x for x in ('begin', 'end'))
     phase = 0  # 0: before marker, 1: sample window, 2: closed
     identity = None
-    seen_header = seen_close = origin = arrival = target_seen = False
+    seen_close = origin = arrival = target_seen = False
     forced_mode = False
     problem = ''
     wrong = None
     for number, line in enumerate(stream, 1):
+        if seen_close:
+            return 'PARTIAL', 'data after log close on line %d' % number, identity
+        if number == 1:
+            if not OPEN.fullmatch(line):
+                return 'PARTIAL', 'missing or malformed log header', identity
+            continue
         if line.startswith('=== HM2 Co-op Log Started ('):
-            if seen_header or seen_close or phase or identity is not None:
-                problem = 'multiple log sessions'
-            seen_header = True
+            return 'PARTIAL', 'multiple log sessions', identity
         if line.startswith('=== HM2 Co-op Log Closed ('):
+            if not CLOSE.fullmatch(line):
+                return 'PARTIAL', 'malformed or truncated log close on line %d' % number, identity
             seen_close = True
             if phase != 2:
                 problem = 'log closed before the complete sample window'
@@ -111,6 +120,8 @@ def inspect(stream, role, count, tag, target):
             wrong = room
     if phase != 2 or problem:
         return 'PARTIAL', problem or 'missing complete marker pair', identity
+    if not seen_close:
+        return 'PARTIAL', 'missing complete log close after end marker', identity
     if wrong is not None:
         return 'MISMATCH', 'unexpected observed room %d' % wrong, identity
     if origin and arrival:
@@ -142,7 +153,8 @@ def main(argv=None):
         for role, path in files.items():
             if not stat.S_ISREG(os.stat(path).st_mode):
                 p.error('input is not a regular file: ' + path)
-            with open(path, encoding='utf-8-sig', errors='replace') as stream:
+            # Split only on LF; a torn Windows CRLF is not a complete record.
+            with open(path, encoding='utf-8-sig', errors='replace', newline='\n') as stream:
                 info = os.fstat(stream.fileno())
                 key = (info.st_dev, info.st_ino)
                 if key in identities:

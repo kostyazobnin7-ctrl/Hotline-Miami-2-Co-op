@@ -1,14 +1,14 @@
 # HANDOFF_FOR_NEXT_AGENT.md — Hotline Miami 2 Co-op Mod (1.1.0-dev.4)
 
-Обновлено: 2026-12-24, после коммита `7776320` (`origin/main`).
-Коротко: мод в состоянии разработки `1.1.0-dev.4`, протокол `HM2C v4`. Базовая сетевая синхронизация и убийства врагов проверены вживую в туториальной комнате 2; сейчас идёт живое исследование входа в кампанию (комната 15 «Down Under»). До релиза не готов — см. `ROADMAP.md`.
+Обновлено: 2026-12-24 (после `c2f56bd`; текущий HEAD включает политику RoomFlow, Room HUD hints, строгий campaign-log checker, CI и живой прогон `s163`–`s165`).
+Коротко: мод в состоянии разработки `1.1.0-dev.4`, протокол `HM2C v4`. Вживую подтверждены синхронизация врагов в туториале/комнате 8 и вход двух игроков в первую боевую сцену **Down Under (room 11: `peers=2`, 7 врагов, `EnemySync 7/7`)**. До релиза не готов — см. `ROADMAP.md`.
 
 ## 1. Где всё лежит
 
 - **Папка проекта (исходники, сборка, тесты, релиз):**
   `C:\Users\kosty\.gemini\antigravity\scratch\Hotline-Miami-2-Co-op`
 - **GitHub-репозиторий:** `https://github.com/kostyazobnin7-ctrl/Hotline-Miami-2-Co-op`
-  - ветка `main`, последний коммит `777632077689b5d504f4aa10320f43ec47709049` (`Broaden enemy/door sync families, live room 2/8 checks, defer gameplay RoomFlow overrides`)
+  - ветка `main`; базовый коммит `c2f56bd` (актуальный HEAD — `git log -1`, после него добавлены `include/core/room_flow_policy.hpp`, Room HUD hints, строгий campaign-log checker, CI и live-доказательство `s163`–`s165`)
 - **Рабочая сборка (Win32 Release):** `build_dev2/Release/winmm.dll`
 - **Готовый dev-архив:** `dist/HM2-Coop-v1.1.0-dev.4.zip` (без игровых файлов, с `SHA256SUMS.txt` и манифестом)
 - **Тестовый экземпляр игры (YYC):** `work/quiet-game/HotlineMiami2.exe` + WAD-файлы; запускается через Sandboxie-профили `HM2Host`, `HM2Client`, `HM2P3`, `HM2P4` (`C:\Sandbox\kosty\...`). Реальную установку Steam и реальные сохранения не трогать.
@@ -25,8 +25,11 @@ cd C:\Users\kosty\.gemini\antigravity\scratch\Hotline-Miami-2-Co-op
 # Сборка Release x86
 & "C:\Program Files\CMake\bin\cmake.exe" --build build_dev2 --config Release --parallel 4
 
-# Юнит-тесты (на коммите 7776320 — 14/14 PASS)
+# Юнит-тесты (на текущем HEAD — 15/15 PASS)
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build_dev2 -C Release --output-on-failure
+
+# Python-тесты QA-инструментов (27 OK)
+python -B -m unittest discover -s tests -p "test_*.py"
 ```
 
 Один живой процесс в Sandboxie (скрипт должен заканчиваться `log done` и `end`):
@@ -51,7 +54,7 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - **`EnemySync = 18`** (host → clients, 10 Гц, максимум 24 активных врага): `instance_id`, `object_index`, `x/y/angle`.
 - **`CombatEvent = 19`** (client → host, отчёт `Kill`): повтор каждые 160 мс до 3 с, пока свежий снапшот хоста не перестанет содержать `instance_id`.
 - Единые фильтры семейств врагов и дверей: `include/game/enemy_filter.hpp`, `include/game/door_filter.hpp` (используются во всех путях чтения/применения/деактивации). `obj=2300` переименован в `player_ghost_*`.
-- Клиентский `RoomFlow` override откладывается, если у клиента есть активный локальный игрок в комнате (`on_room_pre_step` в `src/core/mod_main.cpp`). Front-end переходы (`0→118`, `118→7`) работают; override в игровую комнату принудительно включается битом 5 `syncmask`.
+- **Политика клиентского `RoomFlow` (`include/core/room_flow_policy.hpp`):** форсировать разрешено только проверенную front-end цепочку `0 → 118 → 7` при отсутствии локального игрока; все остальные переходы откладываются (`Client deferred RoomFlow ... native entry required` / `local player active`). Причины: краши GML Variant copy при `2→8` (`+0x15192f`, `s128z`) и `0→82` (`s164`). `syncmask 32` форсирует override только для QA.
 - Диагностика `syncmask <mask>` (QA-операция, не env — env не проходит через Sandboxie `Start.exe`):
   - `1` — не применять enemy x/y/angle;
   - `2` — не подавлять врагов;
@@ -69,7 +72,7 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - Упаковка `dist/HM2-Coop-v1.1.0-dev.4.zip`, обновлены `CHANGELOG.md`, `ROADMAP.md`, `docs/DEV4.md`, `docs/KNOWN_ISSUES.md`, `docs/TESTING.md`.
 - QA-ввод в Sandboxie: `wakewindow` + `cursorat` + сырые клики работают; `rclicktap`/`clicktap` подбирают/бьют/метают молоток; относительный `mousemove dx dy` управляет прицелом (`obj=38`, ≈0.577/0.562 мир. px на единицу, база `(132.1,112.5)`). Прицел из A в B: `dx≈(Bx-Ax)/0.577`, `dy≈(By-Ay)/0.562`; `cursorat` сам прицел не двигает.
 
-### 3.3. Что сделано уже после коммита `7776320` (только ignored `work/qa`)
+### 3.3. Исследование комнаты 15 (историческое, `s151`–`s162`; итог и следующий шаг — в 3.4)
 - **Вход в NEW GAME (кампания) найден и воспроизводится:**
   `waitconnect 600; waitroom 265 2400; wait 60; keytap enter 5; waitroom 0 1800; wait 120; wakewindow; wait 30; keytap w 5; wait 80; keytap enter 5; waitroom 82 1200; wait 120; keytap enter 5; waitroom 15 1800; wait 180;` затем 16× (`keytap enter 5; wait 80`).
   Путь комнат: `265 → 0 → 82 → 15`; `RoomFlow seq`: `384=1, 0=2, 82=3, 15=4`.
@@ -87,16 +90,23 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
   - В `s162` естественным шагом из зала удалось дойти до `(133.9,166.9)` вдоль правой стороны стены гаража (сценарий: `(352,240)→(300,219.7)→(274.7,214.7)→(200.8,218.2)→(155.9,235.9)→(137.9,235.9)→(133.9,196.9)→(133.9,166.9)`), но это снаружи гаража у стены, не внутри.
 - **Объекты комнаты 15:** полный дамп 110 инстансов/69 уникальных в `s151-Host.log`. Заметные: `obj=266 par=36` — локальный игрок; `obj=38` — прицел; `obj=25/26` — двери; `obj=235/236` в `(96,172)`; `obj=270` в `(600,296)`; `obj=1712` `(208,244)`; `obj=1713` `(384,276)`; `obj=2302` `(60,120)`; `obj=2317` `(560,248)`; `obj=1338/1339 par=84` в `(608,192),(264,184),(608,288),(512,288),(160,96)`. `state 811` совпадений не дал. `Enemies active=0`: тусовщики (`par=39`, `obj=257..265` и др.) не входят в `enemy_filter`, поэтому боевой синк комнаты 15 сейчас их не видит.
 
+### 3.4. Прорыв: комната 15 → 5 → 11, политика RoomFlow и живой 2P в первой боевой сцене (`s163`–`s165`)
+- **Триггер выхода из комнаты 15 найден:** подойти изнутри гаража к `(115,140)` и пойти влево в фургон — `warp 115 140; wait 15; walkto 85 140 90` (или natural walk). Через ~1.4 с загружается титульная карточка `1ST SCENE DOWN UNDER` (**room 5**), которая сама переходит в боевую **room 11** через ~4.5 с. Простой `warp 115 140` без движения в фургон НЕ триггерит (именно поэтому `s165` сломался в первом запуске). Вход в гараж снизу справа: `warp 142 240; walkto 108 240` → `(106.2,246.5)`; `status pos` — центр камеры/коллизии, спрайт рисуется левее на ~28–32 px.
+- **Комната 11 (`Down Under`):** локальный игрок `(304,624)`, view `480x270 vis=1`, подсказка `ZEBRA / ROLL DODGE`, `Enemies active=7`: `id=100781 obj=170 (200,200)`, `100783 obj=170 (488,432)`, `100784 obj=170 (328,352)`, `100947 obj=184 (393,340)`, `100945 obj=186 (488,200)`, `101175 obj=229 (132,384)`, `101176 obj=230 (196,160)`.
+- **Краш `0→82` (`s164`):** клиент при форсированном host `RoomFlow 0→82` умер в том же GML Variant copy (миндамп `hotlinemiami2_...T17_29_34C0.mdmp`), не дойдя до room 82. Вынесена политика `include/core/room_flow_policy.hpp`: форсируется только `0→118` и `118→7` без локального игрока; `0→82`, `82→15`, `5→11`, `15→5`, `2→8` и т.п. откладываются. CTest `level_select` содержит static_assert на эти случаи.
+- **Живой 2P-прогон `s165` (Host+Client, NEW GAME):** оба скрипта сами прошли меню (`room 0`: `wakewindow; keytap w 5; wait 80; keytap enter 5` → room 82 → `keytap enter 5` → room 15), оба отыграли 16 Enter, оба сделали `warp 115 140; walkto 85 140 90` → room 5 → room 11. Клиент залогировал `Client deferred RoomFlow: 0 -> 82 (seq=3, native entry required)`, `82 -> 15`, `15 -> 5 (local player active)`, `5 -> 11 (native entry required)` и выжил; в room 11 у обоих `peers=2`, `pos=(304,624)`, `Enemies active=7`, клиент пишет `EnemySync applied 7/7 room=11 seq=274...`. Логи: `work/qa/out/s165-Host.log`, `s165-Client.log`; скрипты: `work/qa/s165_host.txt`, `s165_client.txt`; скриншот: `docs/screenshots/20-down-under-2p-room11.png`. Это вход и синхронизация состояния врагов, НЕ прохождение уровня.
+- **Прочие изменения в HEAD:** `include/ui/room_hud.hpp` + `overlay.cpp` — `RoomHudHint` (room 15 intro не chapter picker, pause room 96 → `Paused`, front-end → `UseChapterMenu`); `tests/level_select_test.cpp` — late-join replay последнего cached room flow и порядок за `StoryEvent` barrier; `tools/check_campaign_exit.py` — строгий заголовок/футер лога, `tests/test_campaign_log_handoff.py`; `.github/workflows/build.yml` — Windows CI (configure/build/CTest/Python tests). **CTest 15/15, Python unittest 27 OK.**
+
 ## 4. Что осталось сделать (по приоритету)
 
-### Приоритет 1 — Выход из комнаты 15 в боевую кампанию и живой кооп в кампании
-1. Продолжить с точки входа в гараж: из `(106.2,246.5)` (после `warp 142 240; walkto 108 240` или естественным путём через `walkto` из зала вниз-влево) подойти вплотную к цветному фургону с разных сторон (зад/бок/кабина), пробовать `space`, `enter`, `e`, `f`, `clicktap`, `rclicktap`, удержание/повтор, а также `walkto` внутрь/вокруг фургона. Проверить, не требуется ли сначала поговорить с NPC/дожать диалог (хотя 45 Enter не меняли комнату) или активировать объект в аркаде/доме.
-2. Если взаимодействие не находится — искать триггер в данных/коде: `work/quiet-game/HotlineMiami2.exe` (YYC), сканеры `work/qa/exe_scan.py`, `disasm.py`, `disasm_crash.py`; смотреть строки/скрипты, связанные с `rmParty`/van/garage/transition, объекты комнаты 15 и их GML-состояния (`state`/`instances`/`dumpworld` в QA). Существующие RVA/смещения движка — в `docs/REVERSE_ENGINEERING.md` и истории git (старый v1.0 handoff).
-3. Как только комната сменится: зафиксировать исходную/целевую комнату и `RoomFlow seq`, затем прогнать 2 процесса Host+Client в комнате 15 и следующей боевой сцене. Проверить, работает ли клиентский override в игровую комнату кампании или всё ещё нужен deferral; краш `2→8` (`0xC0000005` на `HotlineMiami2.exe+0x15192f` в GML-копировании Variant) корнем не устранён — `syncmask` и логи в помощь.
+### Приоритет 1 — Боевая комната 11: полный проход главы, бой, триггеры
+1. **Пройти room 11 до конца.** Оба процесса уже входят в room 11 (`s165`). Нужно: снять подсказку `ZEBRA / ROLL DODGE` (подобрать клавишу/действие), осмотреться, составить карту комнаты, убить/нейтрализовать врагов, найти выход/`LevelComplete` и проверить переход на следующую сцену. Синхронизации урона/оружия/снарядов/трупов/респавна сейчас нет — это главный блокер полного кооп-прохождения.
+2. **Синхронизировать бой:** урон/HP, оглушение/нокдаун, оружие в руках удалённого игрока (спрайты `spr*Walk9mm/Shotgun/Bat` уже есть), снаряды, нативную анимацию смерти/труп на клиенте после убийства хостом, респавн. Убийства в room 11 (7 врагов, `EnemySync applied 7/7`) — следующий живой тест: проверить kill клиентом/хостом в реальной боевой комнате, а не только в туториале.
+3. **Сюжет/диалоги/переходы:** триггеры, диалоги, `LevelComplete`, переходы глав, повтор для 3 и 4 игроков. Сейчас клиент должен сам проходить меню/триггеры; форсированный `RoomFlow` в игровые/интро-комнаты небезопасен (краши `2→8`, `0→82` в GML Variant copy, корень не найден).
+4. **Проверить 3/4 игроков в room 11:** скрипты `run_game.py Host Client P3 P4` по аналогии с `s165` (каждому роль-скрипт с собственным NEW GAME путём и триггером `walkto 85 140 90`); в комнате 11 проверить `peers=4`, `Enemies active=7`, `EnemySync 7/7` на всех клиентах.
 
-### Приоритет 2 — Бой и туториал
-- Сейчас синхронизируются только позиция/угол врага и его исчезновение. Нет: урона/HP, оглушения/нокдауна, оружия в руках удалённого игрока (спрайты `spr*Walk9mm/Shotgun/Bat` уже есть в `.meta`), снарядов, нативной анимации смерти/трупа на клиенте после убийства хостом, респавна.
-- Туториал: после подавления врагов на хосте у клиента в комнате 2 остаётся невидимый барьер на лестнице в `(564, ~236.3)`; `2→8` override отложен. Туториал не является ядром поставки, но это лучший полигон для боевого синка.
+### Приоритет 2 — Туториал и полигон боя
+- Туториал: после подавления врагов на хосте у клиента в комнате 2 остаётся невидимый барьер на лестнице в `(564, ~236.3)`; `2→8` override отложен. Туториал не является ядром поставки; комната 11 теперь основной полигон.
 
 ### Приоритет 3 — Кампания, сюжет, сохранения
 - Триггеры/диалоги/`LevelComplete`/переходы глав, выбор маски, продолжение с сохранения; сейчас кампания не синхронизируется.
@@ -127,9 +137,14 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - `src/game/hm2_state.cpp` — хук `RoomManager::Step`, чтение/применение врагов и дверей, `warp`, дампы мира/инстансов/состояний.
 - `src/core/qa_script.cpp` — QA-операции: `syncmask`, `walkto`, `warp`, `aimat/aimenemy/fight`, `key/keytap/syskey`, `clicktap/rclicktap`, `state/stateall/dumpworld/instances`, `status`, `enemies`, `shot`, `log`.
 - `src/ui/overlay.cpp` — DX9-оверлей и инъекция ввода (`inject_raw_key/mouse`, `wake_window_focus`, `force_foreground`, `inject_sdl_*`, `inject_win_click`).
+- `include/core/room_flow_policy.hpp` — единственное место правила «какие клиентские RoomFlow можно форсировать» (`0→118`, `118→7`; остальное deferred).
 - `include/game/enemy_filter.hpp`, `include/game/door_filter.hpp`, `include/game/hm2_state.hpp`.
 - `include/net/protocol.hpp`, `include/core/version.hpp`.
-- `tests/enemy_sync_test.cpp`, `tests/level_select_test.cpp` (и остальные 12 тестов).
+- `include/ui/room_hud.hpp`, `src/ui/overlay.cpp` — Room HUD hints для front-end/intro/pause.
+- `tests/enemy_sync_test.cpp`, `tests/level_select_test.cpp`, `tests/room_hud_test.cpp`, `tests/test_campaign_exit.py`, `tests/test_campaign_log_handoff.py` (всего 15 CTest + 27 Python-тестов).
+- `.github/workflows/build.yml` — Windows CI: configure/build/CTest/Python tests.
 - `work/qa/run_game.py` — запуск Sandboxie-стенда.
-- `work/qa/s151_map.txt` … `s162_natural_garage.txt` — последние сценарии комнаты 15; свежие логи `work/qa/out/s157-Host.log` … `s162-Host.log`; карта `work/qa/out/v_room15_fullmap.png`, аннотированные скрины `v_s160_y240.png`, `v_s162_garage_ann.png`.
+- `work/qa/s165_host.txt`, `work/qa/s165_client.txt` — эталонный 2P NEW GAME → room 15 → room 5 → room 11; логи `work/qa/out/s165-Host.log`, `s165-Client.log`.
+- `work/qa/s151_map.txt` … `s163_van_probe.txt` — исследование комнаты 15 и триггера; карта `work/qa/out/v_room15_fullmap.png`, аннотированные скрины `v_s160_y240.png`, `v_s162_garage_ann.png`.
+- `docs/screenshots/20-down-under-2p-room11.png` — Host+Client в room 11 (7 врагов, sync 7/7).
 - `ROADMAP.md`, `docs/DEV4.md`, `docs/KNOWN_ISSUES.md`, `docs/TESTING.md`, `CHANGELOG.md`.

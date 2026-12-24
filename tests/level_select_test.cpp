@@ -1,3 +1,4 @@
+#include "core/room_flow_policy.hpp"
 #include "net/net_session.hpp"
 #include "ui/level_select.hpp"
 #include <chrono>
@@ -25,6 +26,20 @@ static_assert(level_action(legacy, false) == LevelAction::CurrentRoom);
 static_assert(level_action(manual, true) == LevelAction::ManualMenu);
 static_assert(level_action(manual, false) == LevelAction::Unavailable);
 static_assert(level_action(static_cast<LevelPlan>(2), true) == LevelAction::Unavailable);
+static_assert(core::is_known_safe_client_room_flow(0, 118) && core::is_known_safe_client_room_flow(118, 7));
+static_assert(!core::is_known_safe_client_room_flow(0, 82) && !core::is_known_safe_client_room_flow(82, 15));
+static_assert(!core::is_known_safe_client_room_flow(2, 8) && !core::is_known_safe_client_room_flow(15, 5));
+static_assert(!core::is_known_safe_client_room_flow(7, 2) && !core::is_known_safe_client_room_flow(5, 11));
+static_assert(!core::should_defer_client_room_flow(0, 118, false, 0));
+static_assert(!core::should_defer_client_room_flow(118, 7, false, 0));
+static_assert(core::should_defer_client_room_flow(0, 118, true, 0));
+static_assert(core::should_defer_client_room_flow(0, 82, false, 0));
+static_assert(core::should_defer_client_room_flow(82, 15, false, 0));
+static_assert(core::should_defer_client_room_flow(2, 8, false, 0));
+static_assert(core::should_defer_client_room_flow(2, 8, true, 0));
+static_assert(core::should_defer_client_room_flow(5, 11, false, 0));
+static_assert(!core::should_defer_client_room_flow(0, 82, false, 32));
+static_assert(!core::should_defer_client_room_flow(2, 8, true, 32));
 
 #define CHECK(expr) do { if (!(expr)) { std::printf("FAIL line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
 
@@ -59,10 +74,25 @@ int main() {
     auto all_have = [&](LevelPlan plan) {
         return p2.level_plan() == plan && p3.level_plan() == plan && p4.level_plan() == plan;
     };
+    constexpr RoomFlowPayload older_room{201, 10, 0, 0, 0};
+    constexpr RoomFlowPayload latest_room{202, 11, 1, 1, 0};
+    constexpr StoryEventPayload barrier{static_cast<uint8_t>(StoryEventType::PauseState),
+                                        {0, 0, 0}, 71, 202, 1, 0};
+    // Story events and room flows share one ordered reliable control inbox.
+    // Reaching this barrier proves no earlier room is hiding behind a quiet poll.
+    auto receive_barrier = [&](NetSession& peer) {
+        StoryEventPayload ev{};
+        return pump([&]{return peer.consume_pending_story_event(ev);}) &&
+               ev.event_type == barrier.event_type && ev.seq == barrier.seq &&
+               ev.room_id == barrier.room_id && ev.arg0 == barrier.arg0 && ev.arg1 == barrier.arg1 &&
+               ev.reserved[0] == 0 && ev.reserved[1] == 0 && ev.reserved[2] == 0;
+    };
     CHECK(!host.has_level_plan() && unchanged(host, manual));
     CHECK(host.start_host(port, "Host", 1, true));
     CHECK(host.has_level_plan() && host.level_plan() == legacy);
     CHECK(unchanged(host, static_cast<LevelPlan>(0x101)) && unchanged(host, legacy));
+    // Populate the Continue cache before switching to NativeMenu.
+    host.send_room_flow(older_room);
     CHECK(host.set_level_plan(manual) && join(p2, "P2"));
     CHECK(!p2.can_change_level_plan() && unchanged(p2, legacy));
 
@@ -110,10 +140,31 @@ int main() {
     CHECK(p4.level_plan() == legacy && !p4.has_level_plan());
     CHECK(pump([&]{return host.connected_peer_count() == 3;}));
     CHECK(join(p4, "P4-rejoined") && p4.session_started() && all_have(manual));
+    host.send_story_event(barrier);
+    CHECK(receive_barrier(p4));
+    CHECK(!p4.consume_pending_room_flow(flow));
+
     p2.stop(); p3.stop(); p4.stop(); host.stop();
     CHECK(host.start_host(port, "New host", 1, true) && host.level_plan() == legacy);
-    host.stop();
+    CHECK(join(p2, "P2-continue"));
+    p2.set_local_ready(true);
+    CHECK(pump([&]{return host.lobby_start_status() == LobbyStartStatus::CanStart;}));
+    host.start_session();
+    CHECK(host.session_started() && pump([&]{return p2.session_started();}));
+    host.send_room_flow(older_room);
+    host.send_room_flow(latest_room);
+
+    // A late join in Continue replays the latest cached room, not room history.
+    CHECK(join(p4, "P4-continue") && p4.session_started() && p4.level_plan() == legacy);
+    host.send_story_event(barrier);
+    CHECK(pump([&]{return p4.consume_pending_room_flow(flow);}));
+    CHECK(flow.room_id == latest_room.room_id && flow.flow_seq == latest_room.flow_seq &&
+          flow.paused == latest_room.paused && flow.flags == latest_room.flags &&
+          flow.reserved == latest_room.reserved);
+    CHECK(receive_barrier(p4));
+    CHECK(!p4.consume_pending_room_flow(flow));
+    p2.stop(); p4.stop(); host.stop();
     UdpSocket::shutdown_network_subsystem();
-    std::puts("Level Select: host plan, stale Ready, four players, reset and rejoin passed");
+    std::puts("Level Select: host plan, stale Ready, four players and late-join room replay passed");
     return 0;
 }

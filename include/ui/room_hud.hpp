@@ -23,14 +23,30 @@ struct RoomHudStatus {
     int players_here = 0;
 };
 
+constexpr bool is_room_front_end(uint32_t room) noexcept {
+    return room == 0 || room == 7 || room == 82 || room == 118;
+}
+
 constexpr bool is_room_for_presence(uint32_t room) noexcept {
-    // Known front-end, chapter picker and pause rooms are not playable presence.
-    switch (room) {
-    case 0: case 7: case 82: case 96: case 118: case 265: case 384: case 386:
-        return false;
-    default:
-        return room <= 0x7fffffffu;
-    }
+    // Known front-end, pause and loading rooms are not playable presence.
+    return room <= 0x7fffffffu && !is_room_front_end(room) &&
+        room != 96 && room != 265 && room != 384 && room != 386;
+}
+
+enum class RoomHudHint { None, WaitingForRoom, UseChapterMenu, WaitingForControl, Paused };
+
+constexpr RoomHudHint select_room_hud_hint(const RoomHudStatus& status, bool local_valid,
+                                           bool local_playable, int32_t room_id) noexcept {
+    if (status.local_room) return RoomHudHint::None;
+    if (!local_valid || room_id < 0) return RoomHudHint::WaitingForRoom;
+    if (room_id == 96) return RoomHudHint::Paused;
+    if (local_playable) return RoomHudHint::WaitingForRoom;
+
+    const auto room = static_cast<uint32_t>(room_id);
+    if (is_room_front_end(room)) return RoomHudHint::UseChapterMenu;
+    // Playerless in-room scenes may be intros or cutscenes, not chapter menus.
+    if (is_room_for_presence(room)) return RoomHudHint::WaitingForControl;
+    return RoomHudHint::WaitingForRoom;
 }
 
 constexpr uint32_t recent_peer_room(const RoomHudPeer& peer, std::size_t slot,
