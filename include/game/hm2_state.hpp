@@ -41,6 +41,16 @@ struct EnemyState {
     float   angle = 0.0f;
 };
 
+// The local player's family root is obj=36. The character object differs per
+// scene/mask (obj=35 in tutorial room 2, obj=266 in room 15, obj=185 in room
+// 11); after death the same par=36 slot switches to obj=85 (live room 11,
+// s199-s209: pobj=85 with "PRESS R TO RESTART", while alive reads pobj=185).
+inline constexpr int32_t OBJ_PLAYER_FAMILY = 36;
+inline constexpr int32_t OBJ_PLAYER_DEAD = 85;
+inline constexpr bool is_dead_player_state(int32_t object_index, int32_t parent_index) {
+    return parent_index == OBJ_PLAYER_FAMILY && object_index == OBJ_PLAYER_DEAD;
+}
+
 struct GameSnapshot {
     bool        valid = false;
     int32_t     room_id = -1;
@@ -94,6 +104,10 @@ int set_world_enemy_flag(int32_t object_index, int slot, uint8_t value);
 // Deactivates one active combat enemy matched by instance id (fallback: same
 // object type within 48 px). Returns 1 when a flag was written.
 int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, float y);
+// Reads active world instances with the given object index and parent filter
+// (-1 = any parent). Used by the host knockdown tracker to locate obj=80
+// (objKnockedOut) markers near vanished enemies.
+std::vector<ActiveInstance> read_world_instances_by_object(int32_t object_index, int32_t parent_filter);
 void dump_world_enemies();
 // QA: teleport the local player instance by writing its world position.
 bool warp_local_player(float x, float y);

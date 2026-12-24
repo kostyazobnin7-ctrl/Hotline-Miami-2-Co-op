@@ -5,6 +5,7 @@
 #include "diag/crash_handler.hpp"
 #include "diag/logger.hpp"
 #include "game/hm2_state.hpp"
+#include "game/knockdown_tracker.hpp"
 #include "net/localhost_mode.hpp"
 #include "net/udp_socket.hpp"
 #include "persist/save_sync.hpp"
@@ -277,12 +278,17 @@ void process_present_frame(IDirect3DDevice9* dev) {
         if (gsnap.local_player.found) {
             static float prev_lx = 0.0f, prev_ly = 0.0f;
             static bool has_prev_l = false;
-            bool moving = has_prev_l && (std::fabs(gsnap.local_player.x - prev_lx) > 0.05f ||
-                                         std::fabs(gsnap.local_player.y - prev_ly) > 0.05f);
+            // A dead local player keeps its par=36 slot as obj=85 (room 11:
+            // alive 185 -> dead 85). Clear the alive bit so the overlay stops
+            // drawing that teammate and peers do not count them as present.
+            const bool dead = game::is_dead_player_state(gsnap.local_player.object_index,
+                                                         gsnap.local_player.parent_index);
+            bool moving = !dead && has_prev_l && (std::fabs(gsnap.local_player.x - prev_lx) > 0.05f ||
+                                                  std::fabs(gsnap.local_player.y - prev_ly) > 0.05f);
             prev_lx = gsnap.local_player.x;
             prev_ly = gsnap.local_player.y;
             has_prev_l = true;
-            pst.flags = static_cast<uint8_t>(1 | (moving ? 8 : 0));
+            pst.flags = static_cast<uint8_t>((dead ? 0 : 1) | (moving ? 8 : 0));
             pst.x = gsnap.local_player.x;
             pst.y = gsnap.local_player.y;
             pst.angle = gsnap.local_player.angle;
@@ -340,20 +346,56 @@ void process_present_frame(IDirect3DDevice9* dev) {
         // Host-authoritative enemy snapshots (10 Hz) and client application.
         if (g_net_session.role() == net::Role::Host && g_net_session.session_started() &&
             gsnap.valid && gsnap.room_id > 0 && gsnap.local_player.found) {
+            static game::KnockdownTracker kd_tracker;
+            static int32_t kd_room = -1;
             static uint32_t last_enemy_send_ms = 0;
             if (last_enemy_send_ms == 0 || now_ms - last_enemy_send_ms >= 100) {
                 last_enemy_send_ms = now_ms;
                 const auto enemies = game::read_world_enemies();
+                // Keep host knockdowns permanent for the whole team. A punch
+                // drops the enemy from this list and leaves an obj=80
+                // (objKnockedOut) marker; ~7 s later the victim gets up as a
+                // fresh instance. Clients already suppressed their local copy
+                // when the enemy left the snapshot, so the revived instance is
+                // deactivated here before it is ever broadcast (s168-s209).
+                if (kd_room != gsnap.room_id) {
+                    kd_room = gsnap.room_id;
+                    kd_tracker.reset();
+                }
+                std::vector<game::KnockdownEnemy> kd_current;
+                kd_current.reserve(enemies.size());
+                for (const auto& e : enemies)
+                    kd_current.push_back({e.instance_id, e.object_index, e.x, e.y});
+                std::vector<game::KnockdownEnemy> kd_markers;
+                for (const auto& m : game::read_world_instances_by_object(80, -1))
+                    kd_markers.push_back({m.instance_id, m.object_index, m.x, m.y});
+                const auto revived = kd_tracker.observe(kd_current, kd_markers, now_ms);
+                std::vector<int32_t> kd_suppressed;
+                for (const auto& rv : revived) {
+                    if (game::deactivate_world_enemy(rv.instance_id, rv.object_index, rv.x, rv.y) != 1) continue;
+                    kd_tracker.confirm_suppressed(rv.instance_id);
+                    kd_suppressed.push_back(rv.instance_id);
+                    char kb[224];
+                    std::snprintf(kb, sizeof(kb),
+                                  "Host suppressed revived enemy=%d obj=%d pos=(%.1f,%.1f) (knockdown kept permanent, dropped (%.1f,%.1f) %u ms ago)",
+                                  rv.instance_id, rv.object_index, rv.x, rv.y, rv.dropped_x, rv.dropped_y, rv.elapsed_ms);
+                    HM2_LOG_INFO("COMBAT", kb);
+                }
                 net::EnemySyncPayload es{};
                 es.room_id = gsnap.room_id;
                 es.host_tick = static_cast<uint32_t>(frame_cnt);
-                es.count = static_cast<uint32_t>(std::min<size_t>(enemies.size(), net::MAX_SYNC_ENEMIES));
-                for (uint32_t i = 0; i < es.count; ++i) {
-                    es.enemies[i].instance_id = enemies[i].instance_id;
-                    es.enemies[i].object_index = enemies[i].object_index;
-                    es.enemies[i].x = enemies[i].x;
-                    es.enemies[i].y = enemies[i].y;
-                    es.enemies[i].angle = enemies[i].angle;
+                for (size_t i = 0; i < enemies.size() && es.count < net::MAX_SYNC_ENEMIES; ++i) {
+                    const auto& e = enemies[i];
+                    bool suppressed_now = false;
+                    for (int32_t sid : kd_suppressed)
+                        if (sid == e.instance_id) { suppressed_now = true; break; }
+                    if (suppressed_now) continue;
+                    auto& out = es.enemies[es.count++];
+                    out.instance_id = e.instance_id;
+                    out.object_index = e.object_index;
+                    out.x = e.x;
+                    out.y = e.y;
+                    out.angle = e.angle;
                 }
                 g_net_session.send_enemy_sync(es);
                 static bool logged_host_enemies = false;
@@ -368,6 +410,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
             while (g_net_session.consume_pending_combat_event(ev)) {
                 if (ev.room_id != gsnap.room_id) continue;
                 const int down = game::deactivate_world_enemy(ev.instance_id, ev.object_index, ev.x, ev.y);
+                if (down == 1) kd_tracker.forget(ev.instance_id);
                 HM2_LOG_INFO("COMBAT", "Host applied client event kind=" + std::to_string(ev.kind) +
                              " enemy=" + std::to_string(ev.instance_id) + " room=" + std::to_string(ev.room_id) +
                              (down ? " deactivated=1" : " deactivated=0"));

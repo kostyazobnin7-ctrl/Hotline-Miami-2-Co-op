@@ -1,6 +1,7 @@
 #include "net/net_session.hpp"
 #include "game/door_filter.hpp"
 #include "game/enemy_filter.hpp"
+#include "game/hm2_state.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,13 @@ using namespace hm2coop::net;
 
 static_assert(sizeof(EnemySyncPayload) <= MAX_PACKET_SIZE);
 static_assert(sizeof(CombatEventPayload) == 24);
+
+// Player death state observed live in room 11 (s199-s209): the par=36 slot
+// switches from the character object (185) to obj=85.
+static_assert(game::is_dead_player_state(85, 36));
+static_assert(!game::is_dead_player_state(185, 36));
+static_assert(!game::is_dead_player_state(35, 36));
+static_assert(!game::is_dead_player_state(85, 171));
 
 int main() {
     // Enemy family classification: regular enemies (par 50), victims (1337),

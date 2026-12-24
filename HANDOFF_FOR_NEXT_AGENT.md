@@ -25,7 +25,7 @@ cd C:\Users\kosty\.gemini\antigravity\scratch\Hotline-Miami-2-Co-op
 # Сборка Release x86
 & "C:\Program Files\CMake\bin\cmake.exe" --build build_dev2 --config Release --parallel 4
 
-# Юнит-тесты (на текущем HEAD — 15/15 PASS)
+# Юнит-тесты (на текущем HEAD — 16/16 PASS)
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build_dev2 -C Release --output-on-failure
 
 # Python-тесты QA-инструментов (27 OK)
@@ -115,11 +115,17 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - **QA (`src/core/qa_script.cpp`, закоммичено вместе с доками):** `warpent <obj> <par> <dx> <dy>` / `cursorent ...` — телепорт игрока/курсора к ближайшему активному экземпляру с offset (`par=-1` wildcard); `fight ... [max_swings]` — стоп после N-го свинга; `fight_step` останавливается на 88% `range`, допуск наведения 5 px; `status` выводит `pobj=`.
 - **Логи/скрипты:** `work/qa/out/s186`–`s209*.log`, `work/qa/s186_*.txt`–`s209_host.txt`; парсер `work/qa/plog.py <tag-Host> [summary|dumps|all|room]` (в `.gitignore`, не в репо).
 
+### 3.7. Постоянный нокдаун хоста, мёртвые тиммейты и `s210`–`s211` (25 декабря 2026)
+- **`KnockdownTracker` (`include/game/knockdown_tracker.hpp`, host-only, протокол v4 без изменений).** В хост-ветке `src/core/mod_main.cpp` на 10-Гц тике рядом с `read_world_enemies()` читаются маркеры `obj=80` (`read_world_instances_by_object(80, -1)`), трекер помечает пропавшего врага как сбитого, если маркер был ≤100 px от его последней позиции, и возвращает свежий инстанс, появившийся ≤100 px от места падения в течение 15 с. Хост деактивирует его (`+0xD4`) до сборки `EnemySync`, исключает из снимка и логирует `Host suppressed revived enemy=<id> obj=<obj> pos=(x,y) (knockdown kept permanent, dropped (x,y) <ms> ms ago)`. Убитые (без маркера) и снятые клиентским `Kill` (`forget`) не запоминаются. CTest `knockdown_tracker` (11 кейсов) → **16/16**.
+- **`s210` (соло):** свинг по `100784` (7 → 6), игрок жив и ушёл на `warp 304 640`, к `t3s` враг встал `id=200533 obj=170` — в соло хост-ветка не активна (нет `Connected`), это ожидаемо.
+- **`s211` (2 игрока, Host+Client, живое доказательство):** Host: `warpent 170 171 -22 0; fight 170 -1 24 14 1` → `fight swing=1 tgt id=100783 dist=8.8`, `Enemies active=6`; Client: `EnemySync applied 7/7 room=11 seq=277` → `Client suppressed enemy=100783 obj=170 (removed on host)` → `EnemySync applied 6/6 room=11`; через 3.6 с Host: `Host suppressed revived enemy=200627 obj=183 pos=(483.3,460.3) (knockdown kept permanent, dropped (480.5,461.0) 3648 ms ago)`. Host `Enemies active=6` и Client `6/6` на `t3/t6/t9/t12`, id `200627` клиенту не приходил. Это же первое живое **host-kill → `Client suppressed` в room 11**. Логи `work/qa/out/s211-Host.log`, `s211-Client.log`; скрипты `work/qa/s211_host.txt`, `s211_client.txt` (построены из `s179_*.txt` строками 1–60 + хвост).
+- **Мёртвый удалённый игрок:** `PlayerStatePayload.flags` bit0 = 0 при `obj=85 par=36` (`game::is_dead_player_state` в `include/game/hm2_state.hpp`), оверлей не рисует его спрайт, `together` не считает его присутствующим. Static_assert'ы в `tests/enemy_sync_test.cpp`.
+
 ## 4. Что осталось сделать (по приоритету)
 
 ### Приоритет 1 — Боевая комната 11: полный проход главы, бой, триггеры
 1. **Пройти room 11 до конца.** Вход в активную сцену подтверждён на 2, 3 и 4 игроках (`s165`, `s167`, `s184`), первое боевое событие — тоже (`s179`, `s185`). Дальше нужно: понять превращение нокдауна в постоянное убийство — казнь `Space` у `obj=80` запускается, но в 3 из 4 телепорт-прогонов финишер завис (`s202`/`s208`/`s209` против `s204`); попробовать подойти к `obj=80` естественным шагом (`walkto`) вместо `warpent 0 0`, подобрать оружие `rclicktap` у сбитого врага и добить/резать, либо серия ударов; зачистить все 7 врагов, найти выход/`LevelComplete` и проверить переход на следующую сцену. В кооперативе удар клиента хост уже трактует как `Kill` (`+0xD4`, навсегда). Синхронизации урона/оружия/снарядов/трупов/респавна сейчас нет — это главный блокер полного кооп-прохождения.
-2. **Синхронизировать бой:** урон/HP, оглушение/нокдаун отдельным событием (сейчас `Kill`), оружие в руках удалённого игрока (спрайты `spr*Walk9mm/Shotgun/Bat` уже есть), снаряды, нативную анимацию смерти/труп на клиенте после убийства хостом, респавн. Host-kill → client suppression в room 11 ещё не проверен (нужен живой хост-удар/хост-kill при выжившем клиенте).
+2. **Синхронизировать бой:** урон/HP, оглушение/нокдаун отдельным событием (сейчас `Kill`), оружие в руках удалённого игрока (спрайты `spr*Walk9mm/Shotgun/Bat` уже есть), снаряды, нативную анимацию смерти/труп на клиенте после убийства хостом, респавн. Host-kill → client suppression в room 11 подтверждён в `s211` (Host бьёт `100783` → `Client suppressed` → `6/6`; возврат сбитого подавлен трекером); на клиенте враг просто исчезает без трупа/анимации.
 3. **Сюжет/диалоги/переходы:** триггеры, диалоги, `LevelComplete`, переходы глав, повтор для 3 и 4 игроков. Сейчас клиент должен сам проходить меню/триггеры; форсированный `RoomFlow` в игровые/интро-комнаты небезопасен (краши `2→8`, `0→82` в GML Variant copy, корень не найден).
 4. **Живая матрица 2/3/4:** вход в room 11 есть у 2 (`s165`), 3 (`s167`) и 4 (`s184`/`s185`) игроков; осталось повторить полный проход главы всеми составами, включая управляемый ввод P3 в 3P-составе (`s167` P3 застрял в room 0).
 
@@ -140,7 +146,7 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 ## 5. Правила и грабли
 
 1. **Не изменять** оригинальные `.exe`/`.wad` в папке Steam-игры; **не включать** игровые файлы в релизные архивы; **не перезаписывать** реальные сохранения пользователя.
-2. После правок кода: Win32 Release сборка + `CTest` (15/15 на `f8fd9ae` и после chase-правки `s179`) + Python unittest (27 OK), затем живая проверка на процессах `HotlineMiami2.exe`. Юнит-тесты не заменяют живое доказательство.
+2. После правок кода: Win32 Release сборка + `CTest` (16/16 после `knockdown_tracker`) + Python unittest (27 OK), затем живая проверка на процессах `HotlineMiami2.exe`. Юнит-тесты не заменяют живое доказательство.
 3. `work/qa`, `work/qa/out`, `work/quiet-game`, `build_*`, `dist` — ignored; коммитить только исходники/доки/тесты. Пуш:
    `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push origin main`.
 4. Sandboxie-ввод: сырые `keytap`/`clicktap`/`rclicktap` работают; `syskey` (`keybd_event`) не доходит; env-переменные не пробрасываются через `Start.exe` (использовать QA-операцию `syncmask`). В боксе `HM2P3` не вызывать `wakewindow` (процесс замолкает); в 4P-прогонах P3 — `wait 420` без `wakewindow`, P4 — `wait 720` с `wakewindow`. Иногда Sandboxie теряет синтетический ввод хоста в комнате 0 — просто перезапустить прогон.
@@ -156,7 +162,7 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - `src/core/qa_script.cpp` — QA-операции: `syncmask`, `walkto`, `warp`, `warpent`, `cursorent`, `aimat/aimenemy/fight` (`max_swings`), `key/keytap/syskey`, `clicktap/rclicktap`, `state/stateall/dumpworld/instances`, `status` (`pobj=`), `enemies`, `shot`, `log`.
 - `src/ui/overlay.cpp` — DX9-оверлей и инъекция ввода (`inject_raw_key/mouse`, `wake_window_focus`, `force_foreground`, `inject_sdl_*`, `inject_win_click`).
 - `include/core/room_flow_policy.hpp` — единственное место правила «какие клиентские RoomFlow можно форсировать» (`0→118`, `118→7`; остальное deferred).
-- `include/game/enemy_filter.hpp`, `include/game/door_filter.hpp`, `include/game/hm2_state.hpp`.
+- `include/game/enemy_filter.hpp`, `include/game/door_filter.hpp`, `include/game/hm2_state.hpp` (`is_dead_player_state`: `obj=85 par=36`), `include/game/knockdown_tracker.hpp` (постоянный нокдаун хоста; CTest `knockdown_tracker`).
 - `include/net/protocol.hpp`, `include/core/version.hpp`.
 - `include/ui/room_hud.hpp`, `src/ui/overlay.cpp` — Room HUD hints для front-end/intro/pause.
 - `tests/enemy_sync_test.cpp`, `tests/level_select_test.cpp`, `tests/room_hud_test.cpp`, `tests/test_campaign_exit.py`, `tests/test_campaign_log_handoff.py` (всего 15 CTest + 27 Python-тестов).

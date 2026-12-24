@@ -841,6 +841,44 @@ int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, f
     return 0;
 }
 
+std::vector<ActiveInstance> read_world_instances_by_object(int32_t object_index, int32_t parent_filter) {
+    std::vector<ActiveInstance> out;
+    if (!g_exe_base) return out;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return out;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if (obj18 == object_index && (parent_filter < 0 || par1c == parent_filter)) {
+                ActiveInstance inst{};
+                safe_read(cur + 0x14, inst.instance_id);
+                inst.object_index = obj18;
+                inst.parent_index = par1c;
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+                inst.x = static_cast<float>(dx);
+                inst.y = static_cast<float>(dy);
+                out.push_back(inst);
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return out;
+}
+
 void dump_world_enemies() {
     const auto enemies = read_world_enemies();
     char hdr[96];
