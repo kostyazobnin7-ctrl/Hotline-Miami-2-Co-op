@@ -48,9 +48,35 @@ float g_walk_tx = 0.0f, g_walk_ty = 0.0f;
 int g_walk_left = 0;
 uint8_t g_walk_held = 0; // bit0=A bit1=D bit2=W bit3=S
 std::vector<PendingKeyRelease> g_key_releases;
-struct PendingClickRelease { int button; int frames_left; bool sdl; int x; int y; };
+struct PendingClickRelease {
+    int button; int frames_left; bool sdl; int x; int y;
+    bool win = false; int wx = 0; int wy = 0;
+};
 std::vector<PendingClickRelease> g_click_releases;
 std::function<void(const std::string&)> g_shot_cb;
+
+// fight state: aim the raw mouse at the nearest matching active instance and
+// tap LMB while it is inside `range`.
+bool g_fight_active = false;
+int32_t g_fight_obj = -1, g_fight_par = -1;
+float g_fight_range = 30.0f;
+int g_fight_left = 0, g_fight_total = 0, g_fight_cooldown = 0, g_fight_swings = 0;
+int g_fight_settle = 0;
+bool g_fight_logged_aim = false;
+
+// aimto / aimenemy state: closed-loop servo of the in-game aim cursor (obj=38).
+// The game applies raw mouse deltas with 1-2 frames of latency, so we inject one
+// corrected delta, wait for the snapshot cursor to settle, then re-measure.
+bool g_aim_active = false;
+bool g_aim_track_enemy = false;
+int32_t g_aim_obj = -1, g_aim_par = -1;
+float g_aim_tx = 0.0f, g_aim_ty = 0.0f, g_aim_tol = 4.0f;
+int g_aim_left = 0, g_aim_total = 0, g_aim_settle = 0, g_aim_on_frames = 0;
+float g_aim_last_cx = 0.0f, g_aim_last_cy = 0.0f;
+
+// Raw mouse gain measured on live HotlineMiami2.exe (cursor obj=38 world px per unit).
+constexpr double kRawAimXPerUnit = 0.577;
+constexpr double kRawAimYPerUnit = 0.562;
 
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
@@ -166,6 +192,141 @@ void walk_step() {
     walk_set_held(want);
 }
 
+// Inject one corrected raw mouse delta toward (tx, ty). Returns true if the
+// cursor was already within tol. Caller must wait a few frames before the next call.
+bool servo_aim_once(const game::GameSnapshot& snap, float tx, float ty, float tol, float& out_err) {
+    const float cx = snap.cursor_found ? snap.cursor_x : snap.local_player.x + 64.0f;
+    const float cy = snap.cursor_found ? snap.cursor_y : snap.local_player.y;
+    const float ex = tx - cx, ey = ty - cy;
+    out_err = std::sqrt(ex * ex + ey * ey);
+    if (std::fabs(ex) <= tol && std::fabs(ey) <= tol) return true;
+    int dx = static_cast<int>(std::lround(static_cast<double>(ex) / kRawAimXPerUnit));
+    int dy = static_cast<int>(std::lround(static_cast<double>(ey) / kRawAimYPerUnit));
+    if (dx > 3000) dx = 3000; else if (dx < -3000) dx = -3000;
+    if (dy > 3000) dy = 3000; else if (dy < -3000) dy = -3000;
+    if (dx != 0 || dy != 0) ui::inject_raw_mouse_move(dx, dy);
+    return false;
+}
+
+void aim_step() {
+    if (!g_aim_active) return;
+    const auto& snap = get_latest_game_snapshot();
+    if (!snap.valid || !snap.local_player.found || g_aim_left <= 0) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "aim end mode=%s frames_used=%d cur=(%.1f,%.1f) target=(%.1f,%.1f)",
+                      g_aim_track_enemy ? "enemy" : "point", g_aim_total - g_aim_left,
+                      snap.cursor_x, snap.cursor_y, g_aim_tx, g_aim_ty);
+        qa_log(b);
+        g_aim_active = false;
+        ++g_pc;
+        return;
+    }
+    --g_aim_left;
+    if (g_aim_settle > 0) { --g_aim_settle; return; }
+    float tx = g_aim_tx, ty = g_aim_ty;
+    if (g_aim_track_enemy) {
+        game::ActiveInstance tgt{};
+        if (!game::find_nearest_active(g_aim_obj, g_aim_par, snap.local_player.x, snap.local_player.y, tgt)) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "aim enemy lost frames_used=%d cur=(%.1f,%.1f)",
+                          g_aim_total - g_aim_left, snap.cursor_x, snap.cursor_y);
+            qa_log(b);
+            g_aim_active = false;
+            ++g_pc;
+            return;
+        }
+        tx = tgt.x; ty = tgt.y;
+        g_aim_tx = tx; g_aim_ty = ty;
+    }
+    float err = 0.0f;
+    const bool on_target = servo_aim_once(snap, tx, ty, g_aim_tol, err);
+    g_aim_last_cx = snap.cursor_x;
+    g_aim_last_cy = snap.cursor_y;
+    const int elapsed = g_aim_total - g_aim_left;
+    if (elapsed <= 1 || elapsed % 20 == 0) {
+        char tb[192];
+        std::snprintf(tb, sizeof(tb), "aim tick=%d cur=(%.1f,%.1f) target=(%.1f,%.1f) err=%.1f on=%d settle=%d",
+                      elapsed, snap.cursor_x, snap.cursor_y, tx, ty, err, on_target ? 1 : 0, g_aim_settle);
+        qa_log(tb);
+    }
+    if (on_target) {
+        // Stay put for a few frames so the game observes the cursor on target, then finish.
+        ++g_aim_on_frames;
+        if (g_aim_on_frames >= 6) {
+            char b[192];
+            std::snprintf(b, sizeof(b), "aim converged mode=%s frames_used=%d cur=(%.1f,%.1f) err=%.1f",
+                          g_aim_track_enemy ? "enemy" : "point", elapsed,
+                          snap.cursor_x, snap.cursor_y, err);
+            qa_log(b);
+            g_aim_active = false;
+            ++g_pc;
+            return;
+        }
+        g_aim_settle = 1;
+    } else {
+        g_aim_on_frames = 0;
+        g_aim_settle = 3;
+    }
+}
+
+void fight_step() {
+    if (!g_fight_active) return;
+    const auto& snap = get_latest_game_snapshot();
+    if (!snap.valid || !snap.local_player.found || g_fight_left <= 0) {
+        char b[160];
+        std::snprintf(b, sizeof(b), "fight end frames_left=%d swings=%d", g_fight_left, g_fight_swings);
+        qa_log(b);
+        g_fight_active = false;
+        ++g_pc;
+        return;
+    }
+    --g_fight_left;
+    if (g_fight_cooldown > 0) --g_fight_cooldown;
+    game::ActiveInstance tgt{};
+    if (!game::find_nearest_active(g_fight_obj, g_fight_par, snap.local_player.x, snap.local_player.y, tgt)) {
+        char b[160];
+        std::snprintf(b, sizeof(b), "fight cleared swings=%d frames_used=%d",
+                      g_fight_swings, g_fight_total - g_fight_left);
+        qa_log(b);
+        g_fight_active = false;
+        ++g_pc;
+        return;
+    }
+    const float cx = snap.cursor_found ? snap.cursor_x : snap.local_player.x + 64.0f;
+    const float cy = snap.cursor_found ? snap.cursor_y : snap.local_player.y;
+    bool on_target = false;
+    if (g_fight_settle > 0) {
+        --g_fight_settle;
+        on_target = (std::fabs(tgt.x - cx) <= 6.0f && std::fabs(tgt.y - cy) <= 6.0f);
+    } else {
+        float err = 0.0f;
+        on_target = servo_aim_once(snap, tgt.x, tgt.y, 4.0f, err);
+        if (!on_target) g_fight_settle = 2;
+    }
+    const float ddx = tgt.x - snap.local_player.x;
+    const float ddy = tgt.y - snap.local_player.y;
+    const float dist = std::sqrt(ddx * ddx + ddy * ddy);
+    const int elapsed = g_fight_total - g_fight_left;
+    if (elapsed == 1 || elapsed % 30 == 0) {
+        char tb[224];
+        std::snprintf(tb, sizeof(tb), "fight tick=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f) on=%d",
+                      elapsed, tgt.object_index, tgt.parent_index, tgt.instance_id,
+                      tgt.x, tgt.y, dist, cx, cy, on_target ? 1 : 0);
+        qa_log(tb);
+    }
+    if (on_target && dist <= g_fight_range && g_fight_cooldown <= 0) {
+        ui::inject_raw_mouse_button(0, true);
+        g_click_releases.push_back({0, 5, false, -1, -1});
+        g_fight_cooldown = 16;
+        ++g_fight_swings;
+        char b[224];
+        std::snprintf(b, sizeof(b), "fight swing=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f)",
+                      g_fight_swings, tgt.object_index, tgt.parent_index, tgt.instance_id,
+                      tgt.x, tgt.y, dist, cx, cy);
+        qa_log(b);
+    }
+}
+
 void process_timed_releases() {
     for (size_t i = 0; i < g_key_releases.size();) {
         if (--g_key_releases[i].frames_left <= 0) {
@@ -177,13 +338,16 @@ void process_timed_releases() {
     }
     for (size_t i = 0; i < g_click_releases.size();) {
         if (--g_click_releases[i].frames_left <= 0) {
-            if (g_click_releases[i].sdl) {
-                if (g_click_releases[i].x >= 0)
-                    ui::inject_sdl_mouse_button_at(g_click_releases[i].button, false, g_click_releases[i].x, g_click_releases[i].y);
+            const PendingClickRelease pr = g_click_releases[i];
+            if (pr.sdl) {
+                if (pr.x >= 0)
+                    ui::inject_sdl_mouse_button_at(pr.button, false, pr.x, pr.y);
                 else
-                    ui::inject_sdl_mouse_button(g_click_releases[i].button, false);
+                    ui::inject_sdl_mouse_button(pr.button, false);
+            } else if (pr.win) {
+                ui::inject_win_click(pr.wx, pr.wy, pr.button, false);
             } else {
-                ui::inject_raw_mouse_button(g_click_releases[i].button, false);
+                ui::inject_raw_mouse_button(pr.button, false);
             }
             g_click_releases.erase(g_click_releases.begin() + static_cast<long>(i));
         } else {
@@ -208,6 +372,8 @@ void run_script_tick(int frame_counter) {
         if (g_wait_frames > 0) return;
     }
     if (g_walk_active) { walk_step(); return; }
+    if (g_aim_active) { aim_step(); return; }
+    if (g_fight_active) { fight_step(); return; }
 
     const auto& snap = get_latest_game_snapshot();
     const auto& sess = get_net_session();
@@ -326,13 +492,16 @@ void run_script_tick(int frame_counter) {
             for (const auto& r : g_key_releases) ui::inject_raw_key(r.vk, false);
             g_key_releases.clear();
             for (size_t i = 0; i < g_click_releases.size(); ++i) {
-                if (g_click_releases[i].sdl) {
-                    if (g_click_releases[i].x >= 0)
-                        ui::inject_sdl_mouse_button_at(g_click_releases[i].button, false, g_click_releases[i].x, g_click_releases[i].y);
+                const PendingClickRelease& pr = g_click_releases[i];
+                if (pr.sdl) {
+                    if (pr.x >= 0)
+                        ui::inject_sdl_mouse_button_at(pr.button, false, pr.x, pr.y);
                     else
-                        ui::inject_sdl_mouse_button(g_click_releases[i].button, false);
+                        ui::inject_sdl_mouse_button(pr.button, false);
+                } else if (pr.win) {
+                    ui::inject_win_click(pr.wx, pr.wy, pr.button, false);
                 } else {
-                    ui::inject_raw_mouse_button(g_click_releases[i].button, false);
+                    ui::inject_raw_mouse_button(pr.button, false);
                 }
             }
             g_click_releases.clear();
@@ -369,6 +538,33 @@ void run_script_tick(int frame_counter) {
                 qa_log(b);
             }
             ++g_pc;
+        } else if (op == "sdlmclickat") {
+            if (ins.args.size() >= 2) {
+                const int x = std::atoi(ins.args[0].c_str());
+                const int y = std::atoi(ins.args[1].c_str());
+                const int hold = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 2;
+                ui::inject_sdl_mouse_move_to(x, y);
+                ui::inject_sdl_mouse_button_at(2, true, x, y);
+                g_click_releases.push_back({2, hold < 1 ? 1 : hold, true, x, y});
+                char b[96];
+                std::snprintf(b, sizeof(b), "sdlmclickat (%d,%d) middle", x, y);
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "winclick") {
+            if (ins.args.size() >= 2) {
+                const int x = std::atoi(ins.args[0].c_str());
+                const int y = std::atoi(ins.args[1].c_str());
+                const std::string btn = ins.args.size() > 2 ? lower(ins.args[2]) : "left";
+                const int button = btn == "right" ? 1 : (btn == "middle" ? 2 : 0);
+                const int hold = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 4;
+                ui::inject_win_click(x, y, button, true);
+                g_click_releases.push_back({button, hold < 1 ? 1 : hold, false, -1, -1, true, x, y});
+                char b[96];
+                std::snprintf(b, sizeof(b), "winclick (%d,%d) %s", x, y, btn.c_str());
+                qa_log(b);
+            }
+            ++g_pc;
         } else if (op == "sdlmousemove_at") {
             if (ins.args.size() >= 2) {
                 ui::inject_sdl_mouse_move_to(std::atoi(ins.args[0].c_str()), std::atoi(ins.args[1].c_str()));
@@ -391,6 +587,89 @@ void run_script_tick(int frame_counter) {
             const int dy = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 0;
             ui::inject_raw_mouse_move(dx, dy);
             ++g_pc;
+        } else if (op == "aimat") {
+            if (ins.args.size() >= 2) {
+                const float tx = static_cast<float>(std::atof(ins.args[0].c_str()));
+                const float ty = static_cast<float>(std::atof(ins.args[1].c_str()));
+                const float cx = snap.cursor_found ? snap.cursor_x : snap.local_player.x + 64.0f;
+                const float cy = snap.cursor_found ? snap.cursor_y : snap.local_player.y;
+                const int dx = static_cast<int>(std::lround((tx - cx) / kRawAimXPerUnit));
+                const int dy = static_cast<int>(std::lround((ty - cy) / kRawAimYPerUnit));
+                ui::inject_raw_mouse_move(dx, dy);
+                char b[128];
+                std::snprintf(b, sizeof(b), "aimat (%.1f,%.1f) raw=(%d,%d) cursor_from=(%.1f,%.1f)",
+                              tx, ty, dx, dy, cx, cy);
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "warp") {
+            if (ins.args.size() >= 2) {
+                const float wx = static_cast<float>(std::atof(ins.args[0].c_str()));
+                const float wy = static_cast<float>(std::atof(ins.args[1].c_str()));
+                const bool ok = game::warp_local_player(wx, wy);
+                char b[128];
+                std::snprintf(b, sizeof(b), "warp -> (%.1f,%.1f) ok=%d", wx, wy, ok ? 1 : 0);
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "setcursor") {
+            if (ins.args.size() >= 2) {
+                const float wx = static_cast<float>(std::atof(ins.args[0].c_str()));
+                const float wy = static_cast<float>(std::atof(ins.args[1].c_str()));
+                const bool ok = game::warp_cursor(wx, wy);
+                char b[128];
+                std::snprintf(b, sizeof(b), "setcursor -> (%.1f,%.1f) ok=%d", wx, wy, ok ? 1 : 0);
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "aimto") {
+            if (ins.args.size() >= 2) {
+                g_aim_track_enemy = false;
+                g_aim_tx = static_cast<float>(std::atof(ins.args[0].c_str()));
+                g_aim_ty = static_cast<float>(std::atof(ins.args[1].c_str()));
+                g_aim_total = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 120;
+                g_aim_tol = ins.args.size() > 3 ? static_cast<float>(std::atof(ins.args[3].c_str())) : 4.0f;
+                g_aim_left = g_aim_total;
+                g_aim_settle = 0;
+                g_aim_on_frames = 0;
+                g_aim_active = true;
+                char b[128];
+                std::snprintf(b, sizeof(b), "aimto start target=(%.1f,%.1f) frames=%d tol=%.1f",
+                              g_aim_tx, g_aim_ty, g_aim_total, g_aim_tol);
+                qa_log(b);
+                return;
+            }
+            ++g_pc;
+        } else if (op == "aimenemy") {
+            g_aim_track_enemy = true;
+            g_aim_obj = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            g_aim_par = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
+            g_aim_total = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 180;
+            g_aim_tol = ins.args.size() > 3 ? static_cast<float>(std::atof(ins.args[3].c_str())) : 5.0f;
+            g_aim_left = g_aim_total;
+            g_aim_settle = 0;
+            g_aim_on_frames = 0;
+            g_aim_active = true;
+            char b[128];
+            std::snprintf(b, sizeof(b), "aimenemy start obj=%d par=%d frames=%d tol=%.1f",
+                          g_aim_obj, g_aim_par, g_aim_total, g_aim_tol);
+            qa_log(b);
+            return;
+        } else if (op == "fight") {
+            g_fight_obj = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            g_fight_par = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
+            g_fight_range = ins.args.size() > 2 ? static_cast<float>(std::atof(ins.args[2].c_str())) : 30.0f;
+            g_fight_total = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 240;
+            g_fight_left = g_fight_total;
+            g_fight_cooldown = 0;
+            g_fight_swings = 0;
+            g_fight_settle = 0;
+            g_fight_active = true;
+            char b[96];
+            std::snprintf(b, sizeof(b), "fight start obj=%d par=%d range=%.1f frames=%d",
+                          g_fight_obj, g_fight_par, g_fight_range, g_fight_total);
+            qa_log(b);
+            return;
         } else if (op == "forcefocus") {
             ui::force_foreground();
             qa_log("forcefocus requested");
@@ -406,6 +685,23 @@ void run_script_tick(int frame_counter) {
                 ui::inject_cursor_at(x, y);
                 char b[64];
                 std::snprintf(b, sizeof(b), "cursorat (%d,%d)", x, y);
+                qa_log(b);
+            }
+            ++g_pc;
+        } else if (op == "cursorworld") {
+            // Move the window-level (SDL) mouse so obj=2300 maps onto a world point,
+            // using the game's own view0 mapping: world = view0 + client * (480/832, 270/480).
+            if (ins.args.size() >= 2) {
+                const float wx = static_cast<float>(std::atof(ins.args[0].c_str()));
+                const float wy = static_cast<float>(std::atof(ins.args[1].c_str()));
+                const float vw = snap.view0.w > 1.0f ? snap.view0.w : 480.0f;
+                const float vh = snap.view0.h > 1.0f ? snap.view0.h : 270.0f;
+                const int cx = static_cast<int>(std::lround((wx - snap.view0.x) * 832.0f / vw));
+                const int cy = static_cast<int>(std::lround((wy - snap.view0.y) * 480.0f / vh));
+                ui::inject_cursor_at(cx, cy);
+                char b[160];
+                std::snprintf(b, sizeof(b), "cursorworld (%.1f,%.1f) -> client (%d,%d) view=(%.1f,%.1f)",
+                              wx, wy, cx, cy, snap.view0.x, snap.view0.y);
                 qa_log(b);
             }
             ++g_pc;
@@ -437,8 +733,18 @@ void run_script_tick(int frame_counter) {
                 g_shot_cb(ins.args[0]);
             }
             ++g_pc;
+        } else if (op == "syncmask") {
+            const uint32_t m = ins.args.empty() ? 0u : static_cast<uint32_t>(std::strtoul(ins.args[0].c_str(), nullptr, 0));
+            set_client_sync_mask(m);
+            char b[64];
+            std::snprintf(b, sizeof(b), "syncmask=%u", m);
+            qa_log(b);
+            ++g_pc;
         } else if (op == "dumpworld") {
             game::dump_world_objects(snap.room_id);
+            ++g_pc;
+        } else if (op == "instances") {
+            game::dump_world_instances();
             ++g_pc;
         } else if (op == "state") {
             const int obj = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
@@ -478,21 +784,27 @@ void run_script_tick(int frame_counter) {
         } else if (op == "status") {
             uint32_t kb_reads = 0, mouse_reads = 0;
             ui::get_fake_raw_stats(kb_reads, mouse_reads);
-            char b[420];
+            char b[640];
             int d_has_focus = 0, d_fg = 0, d_mblk = 0, d_kblk = 0, d_cx = 0, d_cy = 0;
             ui::get_focus_debug(d_has_focus, d_fg, d_mblk, d_kblk, d_cx, d_cy);
             char fbuf[96];
             std::snprintf(fbuf, sizeof(fbuf), " focus=%d fg=%d mblk=%d kblk=%d cur=(%d,%d)",
                           d_has_focus, d_fg, d_mblk, d_kblk, d_cx, d_cy);
+            char vbuf[220];
+            std::snprintf(vbuf, sizeof(vbuf), " view=(%.1f,%.1f %.0fx%.0f vis=%d) csr=(%.1f,%.1f found=%d) ghost=(%.1f,%.1f found=%d)",
+                          snap.view0.x, snap.view0.y, snap.view0.w, snap.view0.h,
+                          snap.view0.visible ? 1 : 0, snap.cursor_x, snap.cursor_y,
+                          snap.cursor_found ? 1 : 0, snap.player_ghost_x, snap.player_ghost_y,
+                          snap.player_ghost_found ? 1 : 0);
             std::snprintf(b, sizeof(b),
-                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d esync=%u raw(kb=%u mouse=%u)%s",
+                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d esync=%u raw(kb=%u mouse=%u)%s%s",
                           snap.room_id, snap.valid ? 1 : 0, snap.local_player.found ? 1 : 0,
                           snap.local_player.x, snap.local_player.y,
                           snap.tutorial.standing ? 1 : 0, snap.tutorial.down ? 1 : 0,
                           snap.tutorial.body ? 1 : 0, snap.tutorial.effect ? 1 : 0,
                           snap.tutorial.x, snap.tutorial.y,
                           sess.connected_peer_count(), sess.session_started() ? 1 : 0,
-                          sess.enemy_sync_recv_count(), kb_reads, mouse_reads, fbuf);
+                          sess.enemy_sync_recv_count(), kb_reads, mouse_reads, fbuf, vbuf);
             qa_log(b);
             ++g_pc;
         } else if (op == "log") {
@@ -525,6 +837,11 @@ void qa_set_script_path(const std::string& path) {
     g_walk_active = false;
     g_walk_left = 0;
     g_walk_held = 0;
+    g_fight_active = false;
+    g_fight_settle = 0;
+    g_aim_active = false;
+    g_aim_settle = 0;
+    g_aim_on_frames = 0;
     g_key_releases.clear();
     g_click_releases.clear();
 }

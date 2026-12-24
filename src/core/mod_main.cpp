@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -48,6 +49,24 @@ bool g_autotest = false;
 std::atomic<int32_t> g_restart_room{-1};
 bool g_menu_demo = false;
 bool g_saw_265 = false;
+
+// QA isolation switch: HM2_COOP_CLIENT_SYNC bitmask (or the QA op `syncmask`)
+// disables client-side world writes. bit0=skip enemy x/y/angle apply,
+// bit1=skip enemy suppression, bit2=skip kill reports, bit3=skip door apply,
+// bit4=ignore RoomFlow (follow own natural exits), bit5=force RoomFlow overrides
+// even while the local player is active in a gameplay room.
+std::atomic<uint32_t> g_client_sync_mask{0};
+uint32_t client_sync_mask() {
+    static const bool init = [] {
+        char b[24]{};
+        const DWORD n = GetEnvironmentVariableA("HM2_COOP_CLIENT_SYNC", b, sizeof(b));
+        if (n > 0 && n < sizeof(b))
+            g_client_sync_mask.store(static_cast<uint32_t>(std::strtoul(b, nullptr, 0)));
+        return true;
+    }();
+    (void)init;
+    return g_client_sync_mask.load();
+}
 
 uint32_t get_now_ms() {
     using namespace std::chrono;
@@ -386,7 +405,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 const auto locals_now = game::read_world_enemies();
 
                 // 1) Local kill/knockdown detection -> pending report to host.
-                if (snap_room == gsnap.room_id && snap_ms != 0 && now_ms - snap_ms < 1000) {
+                if ((client_sync_mask() & 4u) == 0 && snap_room == gsnap.room_id && snap_ms != 0 && now_ms - snap_ms < 1000) {
                     for (const auto& prev : prev_local) {
                         bool still_local = false;
                         for (const auto& cur : locals_now)
@@ -408,7 +427,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
 
                 // 2) Apply the newest host snapshot.
                 net::EnemySyncPayload es{};
-                if (g_net_session.consume_pending_enemy_sync(es) && es.room_id == gsnap.room_id) {
+                if ((client_sync_mask() & 1u) == 0 && g_net_session.consume_pending_enemy_sync(es) && es.room_id == gsnap.room_id) {
                     snap_enemies.clear();
                     for (uint32_t i = 0; i < es.count; ++i) {
                         game::EnemyState st{};
@@ -467,7 +486,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 }
 
                 // 4) Local enemies absent from a fresh host snapshot were removed by host.
-                if (fresh_snapshot && !snap_truncated) {
+                if ((client_sync_mask() & 2u) == 0 && fresh_snapshot && !snap_truncated) {
                     for (const auto& loc : locals_now) {
                         bool listed = false;
                         for (const auto& he : snap_enemies)
@@ -896,6 +915,7 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
             HM2_LOG_INFO("FLOW", "Client applied StoryEvent::PauseState");
         }
     }
+    if ((client_sync_mask() & 16u) != 0) return; // QA: follow own natural room exits
     net::RoomFlowPayload rf{};
     if (!g_net_session.consume_pending_room_flow(rf)) {
         return;
@@ -905,6 +925,22 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
         HM2_LOG_INFO("INIT", "Client pre-RoomFlow " + std::to_string(cur_room) + " -> " +
                      std::to_string(rf.room_id) + " seq=" + std::to_string(rf.flow_seq) +
                      " tid=" + std::to_string(GetCurrentThreadId()) + game::describe_campaign_state());
+        // Forcing a RoomFlow load while the client already has an active local
+        // player in a gameplay room crashes the engine on the 2->8 tutorial
+        // transition (0xC0000005, reproducible even with syncmask 15), while
+        // front-end overrides (0->118, 118->7) work. Defer such flows and let
+        // the client leave the room natively.
+        const auto cur_snap = game::read_game_snapshot();
+        const bool in_gameplay = cur_snap.valid && cur_snap.room_id == cur_room &&
+                                 cur_snap.local_player.found;
+        if (in_gameplay && (client_sync_mask() & 32u) == 0) {
+            char dbuf[160];
+            std::snprintf(dbuf, sizeof(dbuf),
+                          "Client deferred RoomFlow: %d -> %d (seq=%u, local player active)",
+                          cur_room, rf.room_id, rf.flow_seq);
+            HM2_LOG_INFO("FLOW", dbuf);
+            return;
+        }
         out_override_room = rf.room_id;
         out_force_restart = (rf.flags & 1) != 0;
         char fbuf[128];
@@ -915,7 +951,7 @@ void on_room_pre_step(int32_t cur_room, int32_t& out_override_room, bool& out_fo
 }
 
 void on_room_post_step(int32_t new_room, bool transitioned) {
-    if (g_net_session.state() == net::ConnectionState::Connected) {
+    if (g_net_session.state() == net::ConnectionState::Connected && (client_sync_mask() & 8u) == 0) {
         net::DoorsPayload dp{};
         if (g_net_session.consume_pending_doors(dp) && dp.room_id == new_room && dp.count > 0) {
             std::vector<game::DoorState> rdoors;
@@ -972,6 +1008,10 @@ void on_room_post_step(int32_t new_room, bool transitioned) {
 }
 
 } // namespace
+
+void set_client_sync_mask(uint32_t mask) {
+    g_client_sync_mask.store(mask);
+}
 
 void initialize_mod() {
     bool expected = false;

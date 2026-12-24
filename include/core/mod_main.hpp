@@ -21,5 +21,6 @@ uint32_t get_current_time_ms();
 bool local_autotest();
 bool is_in_main_menu();
 void trigger_campaign_continue();
+void set_client_sync_mask(uint32_t mask);
 
 } // namespace hm2coop::core

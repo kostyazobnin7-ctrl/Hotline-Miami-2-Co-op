@@ -1,4 +1,6 @@
 #include "net/net_session.hpp"
+#include "game/door_filter.hpp"
+#include "game/enemy_filter.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +14,70 @@ static_assert(sizeof(EnemySyncPayload) <= MAX_PACKET_SIZE);
 static_assert(sizeof(CombatEventPayload) == 24);
 
 int main() {
+    // Enemy family classification: regular enemies (par 50), victims (1337),
+    // tutorial hostiles (2308/2309) and other enemy roots sync; effects, corpses,
+    // bullets, the player, cursor, camera ghost, doors and props never do.
+    struct EnemyFilterCase { int32_t obj; int32_t par; bool expected; };
+    static constexpr EnemyFilterCase kFilterCases[] = {
+        {40, 2309, true},  // room 2 tutorial enemy
+        {41, 1337, true},  // room 2 tutorial victim
+        {126, 50, true},   // objVictim4 under objEnemy (room 8)
+        {233, 50, true},   // objVictim6 under objEnemy (room 8)
+        {125, 1337, true}, // objVictim5 (room 8)
+        {170, 171, true},  // gang family
+        {673, 673, true},  // soldier root
+        {883, 50, true},   // mafia under objEnemy
+        {935, 935, true},  // police root
+        {50, 50, true},    // objEnemy itself
+        {1337, 1337, true},{2309, 2309, true}, {2308, 2308, true},
+        {51, 50, false},   // objDeadBody even under enemy family
+        {80, 50, false},   // objKnockedOut marker
+        {181, 50, false},  // objEBullet
+        {774, 50, false},  // objDyingBody
+        {1053, 50, false}, // objBodyPiece
+        {49, 49, false},   // blood effect
+        {38, -100, false}, // aim cursor objEffector
+        {2300, -100, false}, // objPlayerGhost
+        {35, 36, false},   // player sprite
+        {36, 36, false},   // player parent
+        {100, -100, false},// shotgun wall pickup
+        {144, 145, false}, // thrown hammer
+        {145, 145, false}, // weapon
+        {129, 39, false},  // wardrobe door
+        {25, -100, false}, // editor door marker
+        {39, 39, false},   // furniture root
+    };
+    for (const auto& c : kFilterCases) {
+        if (game::is_syncable_enemy(c.obj, c.par) != c.expected) {
+            std::fprintf(stderr, "enemy filter mismatch obj=%d par=%d expected=%d\n",
+                         c.obj, c.par, c.expected ? 1 : 0);
+            return 40;
+        }
+    }
+
+    // Door filter: editor door markers and their children sync; furniture,
+    // weapons, enemies and prop doors never do.
+    struct DoorFilterCase { int32_t obj; int32_t par; bool expected; };
+    static constexpr DoorFilterCase kDoorCases[] = {
+        {25, -100, true},  // objEditorDoorV (room 8 live dump)
+        {26, -100, true},  // objEditorDoorH
+        {25, 25, true},    // child of door marker
+        {1068, -100, true},{1069, -100, true},
+        {2254, -100, true},{2255, -100, true},
+        {129, 39, false},  // objDoorWardrobe prop
+        {39, 39, false},   // furniture root
+        {40, 50, false},   // enemy
+        {38, -100, false}, // cursor
+        {144, 145, false}, // hammer
+    };
+    for (const auto& c : kDoorCases) {
+        if (game::is_syncable_door(c.obj, c.par) != c.expected) {
+            std::fprintf(stderr, "door filter mismatch obj=%d par=%d expected=%d\n",
+                         c.obj, c.par, c.expected ? 1 : 0);
+            return 41;
+        }
+    }
+
     if (!UdpSocket::init_network_subsystem()) return 1;
     NetSession host, client;
     constexpr uint16_t port = 48144;

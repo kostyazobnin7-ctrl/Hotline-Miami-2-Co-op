@@ -21,6 +21,8 @@ void inject_sdl_mouse_button_at(int button, bool down, int x, int y); // absolut
 void inject_sdl_mouse_move(int dx, int dy);          // enqueue SDL2 relative mouse motion (QA)
 void inject_sdl_mouse_move_to(int x, int y);         // enqueue SDL2 absolute mouse motion (QA)
 void inject_os_click(int client_x, int client_y, int button, int hold_frames); // real OS click at client px
+// QA: position OS cursor at client px and feed SDL's window proc real WM_MOUSE* button messages.
+void inject_win_click(int client_x, int client_y, int button, bool down); // 0=left, 1=right, 2=middle
 void get_focus_debug(int& has_focus, int& foreground, int& mouse_blocked, int& kb_blocked, int& cursor_x, int& cursor_y);
 void force_foreground();
 void wake_window_focus();                            // QA: replay activation messages // async: bring game window to foreground from a worker thread

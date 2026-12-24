@@ -149,7 +149,8 @@ struct RoomFlowPayload {
 inline constexpr size_t MAX_SYNC_DOORS = 32;
 inline constexpr size_t MAX_SYNC_ENEMIES = 24;
 
-// Host-authoritative snapshot of active combat enemies (parent 1337 family).
+// Host-authoritative snapshot of active combat enemies (enemy families:
+// objEnemy 50, objVictim 1337, tutorial hostiles 2308/2309, other enemy roots).
 struct EnemyNetEntry {
     int32_t instance_id;
     int32_t object_index;

@@ -1,4 +1,6 @@
 #include "game/hm2_state.hpp"
+#include "game/door_filter.hpp"
+#include "game/enemy_filter.hpp"
 #include "diag/logger.hpp"
 
 #include <MinHook.h>
@@ -23,10 +25,12 @@ RoomPreStepCb g_pre_step_cb = nullptr;
 RoomPostStepCb g_post_step_cb = nullptr;
 
 // Verified object indices from Room 2 differential movement test:
-// Player: obj=35, par=36 (objPlayer family); Cursor: obj=38; Camera: obj=2300
+// Player: obj=35, par=36 (objPlayer family); Cursor: obj=38 (objEffector);
+// obj=2300 is /Player/objPlayerGhost: live samples place it at exactly
+// view0 + (240,135) (camera center), so it is NOT the SDL mouse and not the camera.
 constexpr int32_t OBJ_PLAYER_PARENT = 36;
 constexpr int32_t OBJ_PLAYER_DEFAULT = 35;
-constexpr int32_t OBJ_CAMERA = 2300;
+constexpr int32_t OBJ_PLAYER_GHOST = 2300;
 
 constexpr int32_t ROOM_SPLASH = 386;
 constexpr int32_t ROOM_MENU   = 265;
@@ -136,9 +140,10 @@ GameSnapshot read_game_snapshot() {
 
     // Walk World intrusive list (+0xFAC head -> +0xD8 next, +0xFA8 end)
     uintptr_t world = 0;
-    bool has_cam_obj = false, has_cursor = false;
-    float cam_cx = 0.0f, cam_cy = 0.0f;
+    bool has_ghost_obj = false, has_cursor = false, has_player_ghost = false;
+    float ghost_cx = 0.0f, ghost_cy = 0.0f;
     float cur_x = 0.0f, cur_y = 0.0f;
+    float pg_x = 0.0f, pg_y = 0.0f;
 
     if (safe_read(g_exe_base + RVA_WORLD_PTR, world) && world) {
         uintptr_t end_node = 0, cur = 0;
@@ -161,11 +166,14 @@ GameSnapshot read_game_snapshot() {
                 safe_read(cur + 0x68, dy);
 
                 if (snap.room_id == 2) snap.tutorial.observe(obj18, par1c, dx, dy);
-                if (obj18 == OBJ_CAMERA) {
-                    has_cam_obj = true;
-                    cam_cx = static_cast<float>(dx);
-                    cam_cy = static_cast<float>(dy);
-                } else if (obj18 == 38) { // Cursor
+                if (obj18 == OBJ_PLAYER_GHOST) { // /Player/objPlayerGhost (camera-anchored ghost)
+                    has_player_ghost = true;
+                    has_ghost_obj = true;
+                    pg_x = static_cast<float>(dx);
+                    pg_y = static_cast<float>(dy);
+                    ghost_cx = static_cast<float>(dx);
+                    ghost_cy = static_cast<float>(dy);
+                } else if (obj18 == 38) { // objEffector (aim crosshair / cursor world point)
                     has_cursor = true;
                     cur_x = static_cast<float>(dx);
                     cur_y = static_cast<float>(dy);
@@ -193,6 +201,16 @@ GameSnapshot read_game_snapshot() {
         snap.world_instance_count = count;
     }
 
+    if (has_cursor) {
+        snap.cursor_found = true;
+        snap.cursor_x = cur_x;
+        snap.cursor_y = cur_y;
+    }
+    if (has_player_ghost) {
+        snap.player_ghost_found = true;
+        snap.player_ghost_x = pg_x;
+        snap.player_ghost_y = pg_y;
+    }
     if (snap.local_player.found && has_cursor) {
         float dx = cur_x - snap.local_player.x;
         float dy = snap.local_player.y - cur_y;
@@ -201,13 +219,14 @@ GameSnapshot read_game_snapshot() {
         }
     }
 
-    // Derive standard 480x270 16:9 gameplay camera from objCamera if RoomManager view0 is unpopulated
-    if (snap.view0.w <= 0.0f && has_cam_obj) {
+    // Derive standard 480x270 16:9 base camera from objPlayerGhost only if RoomManager view0
+    // is unpopulated. Note: view0 excludes the look-ahead shift toward the aim cursor.
+    if (snap.view0.w <= 0.0f && has_ghost_obj) {
         snap.view0.visible = true;
         snap.view0.w = 480.0f;
         snap.view0.h = 270.0f;
-        snap.view0.x = cam_cx - 240.0f;
-        snap.view0.y = cam_cy - 135.0f;
+        snap.view0.x = ghost_cx - 240.0f;
+        snap.view0.y = ghost_cy - 135.0f;
     } else if (snap.view0.w <= 0.0f && snap.local_player.found) {
         snap.view0.visible = true;
         snap.view0.w = 480.0f;
@@ -389,6 +408,46 @@ void dump_world_objects(int32_t room_id) {
     }
 }
 
+void dump_world_instances() {
+    if (!g_exe_base) return;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t total = 0, active = 0;
+    while (cur && cur != end_node && total < 4096) {
+        ++total;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            ++active;
+            int32_t obj18 = -1, par1c = -100, id = 0;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            safe_read(cur + 0x14, id);
+            double dx = 0.0, dy = 0.0;
+            safe_read(cur + 0x60, dx);
+            safe_read(cur + 0x68, dy);
+            uintptr_t st = 0;
+            safe_read(cur + 0x10, st);
+            int32_t spr = st ? static_cast<int32_t>(read_gml_real(st, 0x1A8)) : -1;
+            double ang = st ? read_gml_real(st, 0x28 + 13 * 16) : 0.0;
+            char line[200];
+            std::snprintf(line, sizeof(line), "INST node=0x%llX id=%d obj=%d par=%d pos=(%.2f,%.2f) spr=%d ang=%.1f",
+                          static_cast<unsigned long long>(cur), id, obj18, par1c, dx, dy, spr, ang);
+            HM2_LOG_INFO("DUMP", line);
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    char tail[96];
+    std::snprintf(tail, sizeof(tail), "INST dump done total=%u active=%u", total, active);
+    HM2_LOG_INFO("DUMP", tail);
+}
+
 namespace {
 // Resolve a GML value stored at a 16-byte slot; mirrors read_gml_real without logging.
 void describe_gml_slot(uintptr_t st, int idx, double& out_num, int32_t& out_type, bool& out_ref) {
@@ -518,7 +577,7 @@ std::vector<DoorState> read_world_doors() {
             int32_t obj18 = -1, par1c = -100;
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
-            if (obj18 == 25 || par1c == 25) {
+            if (is_syncable_door(obj18, par1c)) {
                 double dx = 0.0, dy = 0.0;
                 safe_read(cur + 0x60, dx);
                 safe_read(cur + 0x68, dy);
@@ -554,7 +613,7 @@ int apply_world_doors(const std::vector<DoorState>& remote_doors) {
             int32_t obj18 = -1, par1c = -100;
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
-            if (obj18 == 25 || par1c == 25) {
+            if (is_syncable_door(obj18, par1c)) {
                 double dx = 0.0, dy = 0.0;
                 safe_read(cur + 0x60, dx);
                 safe_read(cur + 0x68, dy);
@@ -595,7 +654,7 @@ std::vector<EnemyState> read_world_enemies() {
             int32_t obj18 = -1, par1c = -100;
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
-            if (par1c == 1337 || obj18 == 1337) {
+            if (is_syncable_enemy(obj18, par1c)) {
                 EnemyState e{};
                 safe_read(cur + 0x14, e.instance_id);
                 e.object_index = obj18;
@@ -644,7 +703,7 @@ int apply_world_enemies(const std::vector<EnemyState>& remote_enemies) {
             int32_t obj18 = -1, par1c = -100;
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
-            if (par1c == 1337 || obj18 == 1337) {
+            if (is_syncable_enemy(obj18, par1c)) {
                 LocalEnemy le{};
                 le.node = cur;
                 safe_read(cur + 0x10, le.st);
@@ -719,7 +778,7 @@ int set_world_enemy_flag(int32_t object_index, int slot, uint8_t value) {
             int32_t obj18 = -1, par1c = -100;
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
-            const bool enemy = (par1c == 1337 || obj18 == 1337);
+            const bool enemy = is_syncable_enemy(obj18, par1c);
             if (enemy && (object_index < 0 || obj18 == object_index)) {
                 if (is_writable(reinterpret_cast<void*>(cur + flag_off), 1)) {
                     *reinterpret_cast<uint8_t*>(cur + flag_off) = value;
@@ -753,7 +812,7 @@ int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, f
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
             safe_read(cur + 0x14, id14);
-            if (par1c == 1337 || obj18 == 1337) {
+            if (is_syncable_enemy(obj18, par1c)) {
                 if (instance_id > 0 && id14 == instance_id) {
                     if (is_writable(reinterpret_cast<void*>(cur + 0xD4), 1)) {
                         *reinterpret_cast<uint8_t*>(cur + 0xD4) = 1;
@@ -793,6 +852,125 @@ void dump_world_enemies() {
                       e.instance_id, e.object_index, e.x, e.y, e.angle);
         HM2_LOG_INFO("ENEMY", line);
     }
+}
+
+bool warp_local_player(float x, float y) {
+    if (!g_exe_base) return false;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return false;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT) {
+                if (!is_writable(reinterpret_cast<void*>(cur + 0x60), sizeof(double)) ||
+                    !is_writable(reinterpret_cast<void*>(cur + 0x68), sizeof(double))) return false;
+                *reinterpret_cast<double*>(cur + 0x60) = static_cast<double>(x);
+                *reinterpret_cast<double*>(cur + 0x68) = static_cast<double>(y);
+                uintptr_t st = 0;
+                safe_read(cur + 0x10, st);
+                if (st) {
+                    // GML instance variables: x at slot 41 (copies 42, 63), y at slot 44 (copies 45, 64).
+                    const int x_slots[] = {41, 42, 63};
+                    const int y_slots[] = {44, 45, 64};
+                    for (int s : x_slots) write_gml_real(st, 0x28 + s * 16, static_cast<double>(x));
+                    for (int s : y_slots) write_gml_real(st, 0x28 + s * 16, static_cast<double>(y));
+                }
+                return true;
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return false;
+}
+
+bool warp_cursor(float x, float y) {
+    if (!g_exe_base) return false;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return false;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1;
+            safe_read(cur + 0x18, obj18);
+            if (obj18 == 38) {
+                if (!is_writable(reinterpret_cast<void*>(cur + 0x60), sizeof(double)) ||
+                    !is_writable(reinterpret_cast<void*>(cur + 0x68), sizeof(double))) return false;
+                *reinterpret_cast<double*>(cur + 0x60) = static_cast<double>(x);
+                *reinterpret_cast<double*>(cur + 0x68) = static_cast<double>(y);
+                return true;
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return false;
+}
+
+bool find_nearest_active(int32_t obj_filter, int32_t par_filter, float from_x, float from_y,
+                         ActiveInstance& out, float max_dist) {
+    if (!g_exe_base) return false;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return false;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    bool found = false;
+    float best_sq = max_dist * max_dist;
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            if ((obj_filter < 0 || obj18 == obj_filter) &&
+                (par_filter < 0 || par1c == par_filter)) {
+                double dx = 0.0, dy = 0.0;
+                safe_read(cur + 0x60, dx);
+                safe_read(cur + 0x68, dy);
+                const float fx = static_cast<float>(dx);
+                const float fy = static_cast<float>(dy);
+                const float ddx = fx - from_x, ddy = fy - from_y;
+                const float dsq = ddx * ddx + ddy * ddy;
+                if (dsq <= best_sq) {
+                    best_sq = dsq;
+                    found = true;
+                    safe_read(cur + 0x14, out.instance_id);
+                    out.object_index = obj18;
+                    out.parent_index = par1c;
+                    out.x = fx;
+                    out.y = fy;
+                }
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return found;
 }
 
 } // namespace hm2coop::game

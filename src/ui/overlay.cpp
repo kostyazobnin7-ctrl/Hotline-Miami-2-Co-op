@@ -423,21 +423,39 @@ uint32_t get_sdl_window_id() {
     void* w = get_mouse ? get_mouse() : nullptr;
     if (!w && get_kb) w = get_kb();
     if (w) return get_id(w);
+    static std::atomic<int> probes{0};
+    const bool log_probe = probes.fetch_add(1) < 2;
     if (from_id && wm_info && get_ver && g_hwnd) {
         struct SdlVersion { uint8_t major, minor, patch; } ver{};
         get_ver(&ver);
-        for (uint32_t id = 1; id <= 32; ++id) {
+        std::string detail;
+        int seen = 0;
+        uint32_t result = 0;
+        for (uint32_t id = 1; id <= 64; ++id) {
             void* win = from_id(id);
             if (!win) continue;
+            ++seen;
             uint8_t buf[160]{};
             buf[0] = ver.major; buf[1] = ver.minor; buf[2] = ver.patch;
-            if (!wm_info(win, buf)) continue;
+            const int ok = wm_info(win, buf);
             void* hwnd = nullptr;
             uint32_t subsys = 0;
             std::memcpy(&subsys, buf + 4, 4);
             std::memcpy(&hwnd, buf + 8, sizeof(hwnd));
-            if (subsys == 2 && hwnd == g_hwnd) return id;
+            if (log_probe && detail.size() < 300) {
+                char d[96];
+                std::snprintf(d, sizeof(d), " [id=%u ok=%d sub=%u hwnd=%p]", id, ok, subsys, hwnd);
+                detail += d;
+            }
+            if (ok && subsys == 2 && hwnd == g_hwnd && result == 0) result = id;
         }
+        if (log_probe) {
+            char hb[64];
+            std::snprintf(hb, sizeof(hb), "SDL window probe ver=%u.%u.%u g_hwnd=%p seen=%d found=%u",
+                          ver.major, ver.minor, ver.patch, g_hwnd, seen, result);
+            HM2_LOG_INFO("UI", std::string(hb) + detail);
+        }
+        if (result) return result;
     }
     return 0;
 }
@@ -524,6 +542,32 @@ void inject_sdl_mouse_move(int dx, int dy) {
 void inject_sdl_mouse_move_to(int x, int y) {
     if (!core::local_autotest() || !g_hwnd) return;
     push_sdl_mouse_move(0, 0, x, y);
+}
+
+void inject_win_click(int client_x, int client_y, int button, bool down) {
+    if (!core::local_autotest() || !g_hwnd || !g_orig_wndproc || button < 0 || button > 2) return;
+    RECT rc{};
+    GetClientRect(g_hwnd, &rc);
+    if (client_x < 0) client_x = 0;
+    if (client_y < 0) client_y = 0;
+    if (client_x >= rc.right - rc.left) client_x = rc.right - rc.left - 1;
+    if (client_y >= rc.bottom - rc.top) client_y = rc.bottom - rc.top - 1;
+    POINT pt{client_x, client_y};
+    ClientToScreen(g_hwnd, &pt);
+    SetCursorPos(pt.x, pt.y);
+    const LPARAM lp = MAKELPARAM(client_x, client_y);
+    const WPARAM move_wp = static_cast<WPARAM>((button == 0 ? MK_LBUTTON : (button == 1 ? MK_RBUTTON : MK_MBUTTON)));
+    static constexpr UINT kDownMsg[3] = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN};
+    static constexpr UINT kUpMsg[3] = {WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP};
+    CallWindowProcW(g_orig_wndproc, g_hwnd, WM_MOUSEMOVE, down ? 0 : move_wp, lp);
+    CallWindowProcW(g_orig_wndproc, g_hwnd, down ? kDownMsg[button] : kUpMsg[button],
+                    down ? move_wp : 0, lp);
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1) < 4) {
+        HM2_LOG_INFO("UI", std::string("winclick ") + (down ? "down" : "up") +
+                    " button=" + std::to_string(button) + " client=(" + std::to_string(client_x) +
+                    "," + std::to_string(client_y) + ")");
+    }
 }
 
 void inject_os_click(int client_x, int client_y, int button, int hold_frames) {
@@ -623,8 +667,16 @@ void inject_cursor_at(int client_x, int client_y) {
                        ") winrect=(" + std::to_string(wr.left) + "," + std::to_string(wr.top) + "," +
                        std::to_string(wr.right) + "," + std::to_string(wr.bottom) + ")");
     // Feed the window proc a real mouse-move message at the new client position so
-    // the game's pointer state updates even without OS mouse focus.
-    PostMessageW(g_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(client_x, client_y));
+    // SDL2's mouse state updates even without OS mouse focus (same path as raw move).
+    if (g_orig_wndproc) {
+        RECT rc{};
+        GetClientRect(g_hwnd, &rc);
+        if (client_x < 0) client_x = 0;
+        if (client_y < 0) client_y = 0;
+        if (client_x >= rc.right - rc.left) client_x = rc.right - rc.left - 1;
+        if (client_y >= rc.bottom - rc.top) client_y = rc.bottom - rc.top - 1;
+        CallWindowProcW(g_orig_wndproc, g_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(client_x, client_y));
+    }
 }
 
 void test_click(bool down) {
