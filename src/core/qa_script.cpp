@@ -61,6 +61,7 @@ bool g_fight_active = false;
 int32_t g_fight_obj = -1, g_fight_par = -1;
 float g_fight_range = 30.0f;
 int g_fight_left = 0, g_fight_total = 0, g_fight_cooldown = 0, g_fight_swings = 0;
+int g_fight_max_swings = 0; // 0 = unlimited; N = finish as soon as N swings were thrown
 int g_fight_settle = 0;
 bool g_fight_logged_aim = false;
 
@@ -272,7 +273,8 @@ void aim_step() {
 void fight_step() {
     if (!g_fight_active) return;
     const auto& snap = get_latest_game_snapshot();
-    if (!snap.valid || !snap.local_player.found || g_fight_left <= 0) {
+    if (!snap.valid || !snap.local_player.found || g_fight_left <= 0 ||
+        (g_fight_max_swings > 0 && g_fight_swings >= g_fight_max_swings)) {
         walk_set_held(0);
         char b[160];
         std::snprintf(b, sizeof(b), "fight end frames_left=%d swings=%d", g_fight_left, g_fight_swings);
@@ -302,15 +304,17 @@ void fight_step() {
         on_target = (std::fabs(tgt.x - cx) <= 6.0f && std::fabs(tgt.y - cy) <= 6.0f);
     } else {
         float err = 0.0f;
-        on_target = servo_aim_once(snap, tgt.x, tgt.y, 4.0f, err);
+        on_target = servo_aim_once(snap, tgt.x, tgt.y, 5.0f, err);
         if (!on_target) g_fight_settle = 2;
     }
     const float ddx = tgt.x - snap.local_player.x;
     const float ddy = tgt.y - snap.local_player.y;
     const float dist = std::sqrt(ddx * ddx + ddy * ddy);
     // Close the distance with WASD while the target is outside strike range.
+    // Stop short (inside 88% of range) so the swing lands before a rushing
+    // enemy gets into its own melee reach.
     uint8_t move = 0;
-    if (dist > g_fight_range * 0.80f) {
+    if (dist > g_fight_range * 0.88f) {
         if (ddx < -4.0f) move |= 1; else if (ddx > 4.0f) move |= 2;
         if (ddy < -4.0f) move |= 4; else if (ddy > 4.0f) move |= 8;
     }
@@ -631,6 +635,32 @@ void run_script_tick(int frame_counter) {
                 qa_log(b);
             }
             ++g_pc;
+        } else if (op == "warpent" || op == "cursorent") {
+            // Teleport the local player (warpent) or aim cursor (cursorent) to the
+            // nearest active instance matching optional obj/parent filters, plus offset.
+            const int32_t wo = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            const int32_t wp = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
+            const float ox = ins.args.size() > 2 ? static_cast<float>(std::atof(ins.args[2].c_str())) : 0.0f;
+            const float oy = ins.args.size() > 3 ? static_cast<float>(std::atof(ins.args[3].c_str())) : 0.0f;
+            const bool is_cursor = (op == "cursorent");
+            const float fx = is_cursor ? snap.cursor_x : snap.local_player.x;
+            const float fy = is_cursor ? snap.cursor_y : snap.local_player.y;
+            game::ActiveInstance tgt{};
+            if (game::find_nearest_active(wo, wp, snap.local_player.found ? snap.local_player.x : fx,
+                                          snap.local_player.found ? snap.local_player.y : fy, tgt)) {
+                const float nx = tgt.x + ox, ny = tgt.y + oy;
+                const bool ok = is_cursor ? game::warp_cursor(nx, ny) : game::warp_local_player(nx, ny);
+                char b[192];
+                std::snprintf(b, sizeof(b), "%s tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) ok=%d",
+                              is_cursor ? "cursorent" : "warpent", tgt.object_index, tgt.parent_index,
+                              tgt.instance_id, tgt.x, tgt.y, nx, ny, ok ? 1 : 0);
+                qa_log(b);
+            } else {
+                char b[128];
+                std::snprintf(b, sizeof(b), "%s no match obj=%d par=%d", op.c_str(), wo, wp);
+                qa_log(b);
+            }
+            ++g_pc;
         } else if (op == "aimto") {
             if (ins.args.size() >= 2) {
                 g_aim_track_enemy = false;
@@ -669,14 +699,15 @@ void run_script_tick(int frame_counter) {
             g_fight_par = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
             g_fight_range = ins.args.size() > 2 ? static_cast<float>(std::atof(ins.args[2].c_str())) : 30.0f;
             g_fight_total = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 240;
+            g_fight_max_swings = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 0;
             g_fight_left = g_fight_total;
             g_fight_cooldown = 0;
             g_fight_swings = 0;
             g_fight_settle = 0;
             g_fight_active = true;
-            char b[96];
-            std::snprintf(b, sizeof(b), "fight start obj=%d par=%d range=%.1f frames=%d",
-                          g_fight_obj, g_fight_par, g_fight_range, g_fight_total);
+            char b[128];
+            std::snprintf(b, sizeof(b), "fight start obj=%d par=%d range=%.1f frames=%d max_swings=%d",
+                          g_fight_obj, g_fight_par, g_fight_range, g_fight_total, g_fight_max_swings);
             qa_log(b);
             return;
         } else if (op == "forcefocus") {
@@ -806,8 +837,9 @@ void run_script_tick(int frame_counter) {
                           snap.cursor_found ? 1 : 0, snap.player_ghost_x, snap.player_ghost_y,
                           snap.player_ghost_found ? 1 : 0);
             std::snprintf(b, sizeof(b),
-                          "status room=%d valid=%d player_found=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d esync=%u raw(kb=%u mouse=%u)%s%s",
+                          "status room=%d valid=%d player_found=%d pobj=%d pos=(%.1f,%.1f) tut(st=%d down=%d body=%d fx=%d) at=(%.1f,%.1f) peers=%d started=%d esync=%u raw(kb=%u mouse=%u)%s%s",
                           snap.room_id, snap.valid ? 1 : 0, snap.local_player.found ? 1 : 0,
+                          snap.local_player.object_index,
                           snap.local_player.x, snap.local_player.y,
                           snap.tutorial.standing ? 1 : 0, snap.tutorial.down ? 1 : 0,
                           snap.tutorial.body ? 1 : 0, snap.tutorial.effect ? 1 : 0,
