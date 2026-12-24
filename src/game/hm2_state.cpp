@@ -894,7 +894,15 @@ void dump_world_enemies() {
 
 namespace {
 
-bool write_player_position(uintptr_t node, float x, float y) {
+bool write_native_xy(uintptr_t node, float x, float y) {
+    if (!is_writable(reinterpret_cast<void*>(node + 0x60), sizeof(double)) ||
+        !is_writable(reinterpret_cast<void*>(node + 0x68), sizeof(double))) return false;
+    *reinterpret_cast<double*>(node + 0x60) = static_cast<double>(x);
+    *reinterpret_cast<double*>(node + 0x68) = static_cast<double>(y);
+    return true;
+}
+
+bool write_instance_xy(uintptr_t node, float x, float y) {
     if (!is_writable(reinterpret_cast<void*>(node + 0x60), sizeof(double)) ||
         !is_writable(reinterpret_cast<void*>(node + 0x68), sizeof(double))) return false;
     *reinterpret_cast<double*>(node + 0x60) = static_cast<double>(x);
@@ -932,7 +940,7 @@ bool warp_local_player(float x, float y) {
         safe_read(cur + 0x18, obj18);
         safe_read(cur + 0x1C, par1c);
         if (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT) {
-            if (active) return write_player_position(cur, x, y);
+            if (active) return write_instance_xy(cur, x, y);
             // During an execution finisher the player slot is deactivated
             // (status shows player_found=0, pobj=-1). Remember it so a warp
             // issued mid-finisher still moves the character when it returns.
@@ -942,7 +950,7 @@ bool warp_local_player(float x, float y) {
         if (!safe_read(cur + 0xD8, nxt)) break;
         cur = nxt;
     }
-    if (inactive_player) return write_player_position(inactive_player, x, y);
+    if (inactive_player) return write_instance_xy(inactive_player, x, y);
     return false;
 }
 
@@ -977,8 +985,42 @@ bool warp_cursor(float x, float y) {
     return false;
 }
 
+bool move_active_instance(int32_t obj_filter, int32_t par_filter, int32_t id_filter, float x, float y) {
+    if (!g_exe_base) return false;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return false;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        if (d4 == 0 && d5 == 0) {
+            int32_t obj18 = -1, par1c = -100, id14 = 0;
+            safe_read(cur + 0x18, obj18);
+            safe_read(cur + 0x1C, par1c);
+            safe_read(cur + 0x14, id14);
+            if ((obj_filter < 0 || obj18 == obj_filter) &&
+                (par_filter < 0 || par1c == par_filter) &&
+                (id_filter == 0 || id14 == id_filter)) {
+                // Only the native position: GML slot 42/63/45/64 semantics for
+                // arbitrary objects are unverified, and writing them on an enemy
+                // stopped the game from registering hits in s253.
+                return write_native_xy(cur, x, y);
+            }
+        }
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return false;
+}
+
 bool find_nearest_active(int32_t obj_filter, int32_t par_filter, float from_x, float from_y,
-                         ActiveInstance& out, float max_dist) {
+                         ActiveInstance& out, float max_dist, int32_t id_filter) {
     if (!g_exe_base) return false;
     uintptr_t world = 0;
     if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return false;
@@ -994,11 +1036,13 @@ bool find_nearest_active(int32_t obj_filter, int32_t par_filter, float from_x, f
         safe_read(cur + 0xD4, d4);
         safe_read(cur + 0xD5, d5);
         if (d4 == 0 && d5 == 0) {
-            int32_t obj18 = -1, par1c = -100;
+            int32_t obj18 = -1, par1c = -100, id14 = 0;
             safe_read(cur + 0x18, obj18);
             safe_read(cur + 0x1C, par1c);
+            safe_read(cur + 0x14, id14);
             if ((obj_filter < 0 || obj18 == obj_filter) &&
-                (par_filter < 0 || par1c == par_filter)) {
+                (par_filter < 0 || par1c == par_filter) &&
+                (id_filter == 0 || id14 == id_filter)) {
                 double dx = 0.0, dy = 0.0;
                 safe_read(cur + 0x60, dx);
                 safe_read(cur + 0x68, dy);

@@ -77,10 +77,16 @@ struct ActiveInstance {
     float   y = 0.0f;
 };
 
-// QA: nearest active world instance matching optional object/parent filters
-// (negative filter = wildcard). Returns false when nothing matches.
+// QA: nearest active world instance matching optional object/parent/id filters
+// (negative obj/par = wildcard; id_filter == 0 = any instance id). Returns false
+// when nothing matches.
 bool find_nearest_active(int32_t obj_filter, int32_t par_filter, float from_x, float from_y,
-                         ActiveInstance& out, float max_dist = 1.0e9f);
+                         ActiveInstance& out, float max_dist = 1.0e9f, int32_t id_filter = 0);
+
+// QA: move the active instance with instance_id == id_filter (or the first
+// matching active instance when id_filter == 0) to (x, y). Writes the native
+// position copy only; GML slot writes on enemies are not used (s253/s254).
+bool move_active_instance(int32_t obj_filter, int32_t par_filter, int32_t id_filter, float x, float y);
 
 void init_game_offsets(uintptr_t exe_base);
 GameSnapshot read_game_snapshot();
