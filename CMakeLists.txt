@@ -78,6 +78,8 @@ target_link_libraries(hm2_room_step_contract_test PRIVATE hm2_diag minhook)
 
 add_executable(hm2_input_gate_test tests/input_gate_test.cpp)
 target_include_directories(hm2_input_gate_test PRIVATE include)
+add_executable(hm2_room_hud_test tests/room_hud_test.cpp)
+target_include_directories(hm2_room_hud_test PRIVATE include)
 add_executable(hm2_lobby_mask_test tests/lobby_mask_test.cpp)
 target_include_directories(hm2_lobby_mask_test PRIVATE include)
 target_link_libraries(hm2_lobby_mask_test PRIVATE hm2_net hm2_diag)
@@ -98,6 +100,7 @@ add_test(NAME chapter_evidence COMMAND hm2_chapter_evidence_test)
 add_test(NAME chapter_telemetry_contract COMMAND hm2_chapter_telemetry_contract_test)
 add_test(NAME room_step_contract COMMAND hm2_room_step_contract_test)
 add_test(NAME input_gate COMMAND hm2_input_gate_test)
+add_test(NAME room_hud COMMAND hm2_room_hud_test)
 add_test(NAME network COMMAND hm2_net_test)
 
 # Standalone Win32 loopback exercise. No game, proxy DLL or Steam dependency.

@@ -13,8 +13,10 @@
 #include "MinHook.h"
 #include "ui/input_gate.hpp"
 #include "ui/level_select.hpp"
+#include "ui/room_hud.hpp"
 #include <atomic>
 #include <algorithm>
+#include <array>
 
 #include <d3d9.h>
 #include <cmath>
@@ -62,6 +64,19 @@ char g_nick_buf[24] = "Player";
 char g_ip_buf[64] = "127.0.0.1";
 int  g_port = DEFAULT_PORT;
 const char* g_setup_error = nullptr;
+
+void draw_room_hud(const char* hint) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float wrap_width = std::min(520.0f, display.x - 48.0f);
+    if (wrap_width < 64.0f) return;
+    const auto size = ImGui::CalcTextSize(hint, nullptr, false, wrap_width);
+    if (64.0f + size.y > display.y) return;
+    auto* hud = ImGui::GetForegroundDrawList();
+    hud->AddRectFilled({12, 48}, {36 + std::min(size.x, wrap_width), 64 + size.y},
+                       IM_COL32(19, 9, 36, 225), 4);
+    hud->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {24, 56},
+                 IM_COL32(100, 245, 236, 255), hint, nullptr, wrap_width);
+}
 
 void draw_host_ip() {
     if (core::localhost_only()) ImGui::Text("Host IP: %s (locked)", net::localhost_ip);
@@ -756,25 +771,32 @@ void render_overlay() {
     uint32_t now_ms = core::get_current_time_ms();
 
     if (sess.state() == net::ConnectionState::Connected && sess.session_started() &&
-        sess.level_plan() == net::LevelPlan::NativeMenu) {
-        int present = gsnap.valid && gsnap.local_player.found ? 1 : 0;
-        for (const auto& peer : sess.peers()) {
-            if (peer.occupied && peer.player_id != sess.local_player_id() && peer.has_state &&
-                (peer.last_state.flags & 1) && int32_t(peer.last_state.room_id) == gsnap.room_id)
-                ++present;
+        sess.level_plan() == net::LevelPlan::NativeMenu && !g_menu_open &&
+        g_coop_screen == CoopScreen::Closed) {
+        // NativeMenu deliberately does not follow RoomFlow; only report recent
+        // PlayerState accepted by this session. This HUD never moves the player.
+        std::array<RoomHudPeer, MAX_PLAYERS> room_peers{};
+        for (std::size_t slot = 0; slot < room_peers.size(); ++slot) {
+            const auto& peer = sess.peers()[slot];
+            const auto& state = peer.last_state;
+            room_peers[slot] = {state.room_id, peer.sample_ms, peer.player_id, state.player_id,
+                                peer.occupied && peer.has_state, (state.flags & 3u) == 1u};
         }
-        const int total = int(sess.connected_peer_count());
-        if (!gsnap.local_player.found || present != total) {
-            auto* hud = ImGui::GetForegroundDrawList();
-            char hint[96];
-            if (!gsnap.local_player.found)
-                std::snprintf(hint, sizeof(hint), "CO-OP   /   Pick the same chapter on each PC");
-            else
-                std::snprintf(hint, sizeof(hint), "CO-OP   /   Room %d    %d of %d players", gsnap.room_id, present, total);
-            const auto size = ImGui::CalcTextSize(hint);
-            hud->AddRectFilled({12,48}, {36 + size.x,64 + size.y}, IM_COL32(19,9,36,225), 4);
-            hud->AddText({24,56}, IM_COL32(100,245,236,255), hint);
+        const auto room = summarize_room_hud(room_peers, sess.local_player_id(), gsnap.valid,
+                                             gsnap.local_player.found, gsnap.room_id, now_ms);
+        const int total = sess.connected_peer_count();
+        char hint[160]{};
+        if (sess.role() == net::Role::Client && room.host_room_elsewhere) {
+            std::snprintf(hint, sizeof(hint), "CO-OP   /   Host in room %u; you in room %u.\n"
+                          "Continue through the game's normal exit.", room.host_room_elsewhere, room.local_room);
+        } else if (!room.local_room) {
+            std::snprintf(hint, sizeof(hint), "%s", gsnap.valid && !gsnap.local_player.found ?
+                          "CO-OP   /   Pick the same chapter on each PC" : "CO-OP   /   Waiting for your room");
+        } else if (room.players_here != total) {
+            std::snprintf(hint, sizeof(hint), "CO-OP   /   Room %u    %d of %d players",
+                          room.local_room, room.players_here, total);
         }
+        if (hint[0]) draw_room_hud(hint);
     }
 
     // World-space remote player rendering onto BackgroundDrawList
