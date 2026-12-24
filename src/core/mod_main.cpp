@@ -9,6 +9,7 @@
 #include "net/localhost_mode.hpp"
 #include "net/udp_socket.hpp"
 #include "persist/save_sync.hpp"
+#include "persist/vanilla_save_isolation.hpp"
 #include "ui/overlay.hpp"
 
 #include "MinHook.h"
@@ -893,7 +894,9 @@ bool install_dx9_hooks() {
         return false;
     }
 
-    if (MH_Initialize() != MH_OK) {
+    // MinHook may already be initialized by the staged save isolation hooks.
+    const MH_STATUS mh_init = MH_Initialize();
+    if (mh_init != MH_OK && mh_init != MH_ERROR_ALREADY_INITIALIZED) {
         HM2_LOG_ERR("LOADER", "MH_Initialize failed");
         return false;
     }
@@ -1072,6 +1075,12 @@ void initialize_mod() {
 
     // Install DX9 hooks immediately before slow file hashing so we catch Direct3DCreate9
     install_dx9_hooks();
+    // Staged runs (-coop_instance_saves) also redirect the game's own Documents
+    // saves (savedata.vfs, window.dat, controls.dat) into the role-local
+    // ModSaves\vanilla folder, so nothing touches the real profile.
+    // MinHook is already initialized by install_dx9_hooks; the file hooks are
+    // enabled in one pass.
+    persist::install_vanilla_save_isolation_from_config();
 
     g_exe_info = loader::inspect_current_exe();
     game::init_game_offsets(g_exe_info.image_base);

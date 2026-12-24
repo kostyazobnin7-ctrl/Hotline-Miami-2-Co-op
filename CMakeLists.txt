@@ -58,6 +58,7 @@ add_library(hm2_coop_winmm SHARED
     src/game/hm2_state.cpp
     src/game/wad_sprites.cpp
     src/persist/save_sync.cpp
+    src/persist/vanilla_save_isolation.cpp
     src/synchronization/interpolator.cpp
     src/ui/overlay.cpp
 )
@@ -167,3 +168,10 @@ add_test(NAME enemy_sync COMMAND hm2_enemy_sync_test)
 add_executable(hm2_knockdown_tracker_test tests/knockdown_tracker_test.cpp)
 target_include_directories(hm2_knockdown_tracker_test PRIVATE include)
 add_test(NAME knockdown_tracker COMMAND hm2_knockdown_tracker_test)
+
+add_executable(hm2_vanilla_save_test tests/vanilla_save_test.cpp
+    src/persist/vanilla_save_isolation.cpp src/persist/save_sync.cpp)
+target_include_directories(hm2_vanilla_save_test PRIVATE include)
+target_link_libraries(hm2_vanilla_save_test PRIVATE hm2_diag minhook shell32)
+add_test(NAME vanilla_save_isolation COMMAND hm2_vanilla_save_test)
+set_tests_properties(vanilla_save_isolation PROPERTIES TIMEOUT 60)

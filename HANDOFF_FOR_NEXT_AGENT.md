@@ -1,7 +1,7 @@
 # HANDOFF_FOR_NEXT_AGENT.md — Hotline Miami 2 Co-op Mod (1.1.0-dev.4)
 
-Обновлено: 2026-12-25 (HEAD `351488b` + QA `walkent`/warp-fallback и доки `s212`–`s226`; см. `git log -3`).
-Коротко: мод в состоянии разработки `1.1.0-dev.4`, протокол `HM2C v4`. Вживую подтверждены синхронизация врагов в туториале/комнате 8, вход в первую боевую сцену **Down Under (room 11)** на 2, 3 и 4 игроках (`EnemySync 7/7`) и одно боевое событие клиента в room 11 (`s179`, `s185`). Исследованы нокдаун (`obj=80`), казнь (`Space`, `obj=189 par=1071`) и смерть игрока (`obj=85`). До релиза не готов — см. `ROADMAP.md`.
+Обновлено: 2026-12-25 (HEAD `9bd4e0d` + staged-изоляция vanilla-сохранений `s228`–`s233`; см. `git log -3`).
+Коротко: мод в состоянии разработки `1.1.0-dev.4`, протокол `HM2C v4`. Вживую подтверждены синхронизация врагов в туториале/комнате 8, вход в первую боевую сцену **Down Under (room 11)** на 2, 3 и 4 игроках (`EnemySync 7/7`), боевые события (`s179`, `s185`, `s211`) и изоляция штатных сохранений игры в staged-режиме (`s233`: `savedata.vfs` ушёл в `<роль>\ModSaves\vanilla`, реальный и sandbox-Documents сейвы не тронуты). Исследованы нокдаун (`obj=80`), казнь (`Space`, `obj=189 par=1071`) и смерть игрока (`obj=85`). До релиза не готов — см. `ROADMAP.md`.
 
 ## 1. Где всё лежит
 
@@ -25,7 +25,7 @@ cd C:\Users\kosty\.gemini\antigravity\scratch\Hotline-Miami-2-Co-op
 # Сборка Release x86
 & "C:\Program Files\CMake\bin\cmake.exe" --build build_dev2 --config Release --parallel 4
 
-# Юнит-тесты (на текущем HEAD — 16/16 PASS)
+# Юнит-тесты (на текущем HEAD — 17/17 PASS)
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build_dev2 -C Release --output-on-failure
 
 # Python-тесты QA-инструментов (27 OK)
@@ -45,6 +45,14 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 ```
 
 `run_game.py` деплоит `build_dev2/Release/winmm.dll` в `work/quiet-game` и копирует его в песочницы. Не передавать несуществующий скрипт — прогон просто съест весь таймаут.
+
+Staged-прогон с изоляцией vanilla-сохранений (Sandboxie `HM2Host`, копия `C:\Users\kosty\hm2s3\HM2-Coop-Diagnostics\dual-test\Host\Game` с `receipt.json`, `-coop_instance_saves`):
+
+```powershell
+python work\qa\run_staged.py --game "C:\Users\kosty\hm2s3\HM2-Coop-Diagnostics\dual-test\Host\Game" --script "C:\Users\kosty\.gemini\antigravity\scratch\Hotline-Miami-2-Co-op\work\qa\s233_stage.txt" --tag sXXX --timeout 60 --clean --port 48263
+```
+
+`run_staged.py` сам копирует свежий `winmm.dll` в stage, ищет `coop.log` в stage и sandbox-слое, печатает хэши `savedata.vfs` до/после и деревья; в Sandboxie запись идёт в `C:\Sandbox\kosty\HM2Host\user\current\hm2s3\...`. Реальные `C:\Users\kosty\OneDrive\Документы\My Games\HotlineMiami2\savedata.vfs` не трогать.
 
 ## 3. Что уже сделано (закоммичено и запушено)
 
@@ -125,8 +133,17 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - **`walkent <obj> <par> <dx> <dy> [frames]`** (`src/core/qa_script.cpp`): как `warpent`, но игрок идёт к ближайшему активному инстансу через WASD (`walkto`); `warp_local_player` (`src/game/hm2_state.cpp`) получил fallback на неактивный слот `par=36` (в финишере слот отсутствует, warp всё равно `ok=0`).
 - **`range` для `fight`:** `range=24` даёт удар с 22 px и промах; рабочий — `range=18` (порог 15.8 px), свинги с `dist` 6–17.
 - **Сбитые встают через ~3.3 с**, не через 7 с (`s223`: `184` сбит в 57.26 → `200607 obj=183` в 60.54).
-- **`Space` у `obj=80` — лотерея:** `s213` (28 px) и `s225` (стоя на маркере) — roll на 70 px; `s214` (`walkent 80 -1 0 0`, 1.5 px) — `Space` → `pobj=85` сразу (умер, труп `obj=51` и кровь); `s219`/`s222` — финишер завис (`player_found=0` 10+ с); `s216`/`s217`/`s220`/`s224` — возврат мёртвым (`pobj=85`); `s223` — две казни, игрок жив, 1000 PTS (`work/qa/out/s223-Host-s223_end.png`). Причина различий не найдена; вероятно, исход зависит от живых врагов рядом/в момент возврата.
-- **Волна:** `s223`/`s226` — `184` + три `170` (+ `230`→`170`) сбиты за 1.3 с → `Enemies active` 7 → 2 (`186`, `229`); после казни воскресшие возвращаются, комната не зачищается. `deact -1 0 1` → `Enemies active=0`, без `LevelComplete` (`s215`); `walkto 304 680`/`240 600` у фургона — таймаут коллизии (`s221`). Логи/скрипты: `work/qa/out/s212`–`s226*.log`, `work/qa/s212_host.txt`–`s226_host.txt`.
+- **`Space` у `obj=80` — лотерея:** `s213` (28 px) и `s225` (стоя на маркере) — roll на 70 px; `s214` (`walkent 80 -1 0 0`, 1.5 px) — `Space` → `pobj=85` сразу (умер, труп `obj=51` и кровь); `s219`/`s222` — финишер завис (`player_found=0` 10+ с); `s216`/`s217`/`s220`/`s224` — возврат мёртвым (`pobj=85`); `s223`/`s226`/`s227` — нажатия `Space` после `warpent 80` не были казнями (roll'ы, смерть `pobj=85` или зависший финишер; см. поправку в 3.9). Чистый возврат живым — только `s204` (1000 PTS). Причина различий не найдена; вероятно, исход зависит от живых врагов рядом/в момент возврата.
+- **Волна:** `s223`/`s226` — `184` + три `170` (+ `230`→`170`) сбиты за 1.3 с → `Enemies active` 7 → 2 (`186`, `229`); после казни воскресшие возвращаются, комната не зачищается. `deact -1 0 1` → `Enemies active=0`, без `LevelComplete` (`s215`); `walkto 304 680`/`240 600` у фургона — таймаут коллизии (`s221`). Логи/скрипты: `work/qa/out/s212`–`s227*.log`, `work/qa/s212_host.txt`–`s227_host.txt`.
+
+### 3.9. Изоляция vanilla-сохранений в staged-режиме (`s228`–`s233`, 25 декабря 2026)
+- **Код (закоммичено в этом коммите):** `include/persist/vanilla_save_policy.hpp` — чистая `map_vanilla_save_path` (case-insensitive, смешанные разделители, срез `\\?\`, сама папка → корень редиректа, sibling-префиксы не матчатся); `include/persist/vanilla_save_isolation.hpp` + `src/persist/vanilla_save_isolation.cpp` — 9 MinHook-хуков kernel32 (`CreateFileW`, `GetFileAttributesW`, `GetFileAttributesExW`, `FindFirstFileW`, `FindFirstFileExW`, `CreateDirectoryW`, `DeleteFileW`, `MoveFileExW`, `RemoveDirectoryW`), `thread_local` guard, ленивое создание каталогов через оригинальный `CreateDirectoryW`, батч `create_and_queue` + один `MH_ApplyQueued`, `std::atomic<bool> g_active`, отказ при перекрытии корней.
+- **Порядок установки в `initialize_mod`:** `install_dx9_hooks()` → `install_vanilla_save_isolation_from_config()` (внутри — `save_sync` с `-coop_instance_saves`). Если изоляцию поставить раньше DX9-хуков, игра успевает вызвать `Direct3DCreate9Ex` до их установки: `s231` — лог без `Direct3DCreate9Ex called`, без ImGui/QA, но с `RoomFlow room=384`; возврат порядка → `s232`/`s233` работают. `install_dx9_hooks` терпит `MH_Initialize() == MH_ERROR_ALREADY_INITIALIZED`.
+- **Условие:** только валидный staged-прогон (`HM2-Coop-Diagnostics\dual-*\Host|Client\Game\HotlineMiami2.exe` + `receipt.json`, `nNumberOfLinks==1`, без reparse). Вне staged-режима хуки не ставятся; невалидный opt-in отключает и сохранения мода, и хуки. `vanilla_save_redirect_roots` в `src/persist/save_sync.cpp`.
+- **Тест:** `tests/vanilla_save_test.cpp` (CTest `vanilla_save_isolation`, TIMEOUT 60) — кейсы политики 1–16 + probe-режим `--probe <vanilla> <redirect> <sibling> <outside>` (реальные Win32 create/write/read/attributes/FindFirstFile/каталоги/MoveFileEx/DeleteFile через хуки); **CTest 17/17**, Python 27 OK (первый прогон CTest дал флейк `two_process_net_loss` под нагрузкой, повтор — Pass).
+- **Живое доказательство `s232`/`s233`:** staged-копия `C:\Users\kosty\hm2s3\HM2-Coop-Diagnostics\dual-test`, скрипт `work/qa/s233_stage.txt` (`wait 900; stage1; status; wait 600; stage2; status; log done; end`), `run_staged.py --clean --port 48263`. Лог: `39.431 Mod saves staged` → `39.463 Hooked Direct3DCreate9Ex/Create9` → `39.496 Vanilla save isolation active (9 file hooks): C:\Users\kosty\OneDrive\Документы\My Games\HotlineMiami2 -> ...\dual-test\Host\ModSaves\vanilla` → `39.509 Direct3DCreate9Ex called` → `Present hooks` → `WAD` → `ImGui` → `QA Script loaded` → комнаты `265`, `384`. В sandbox-слое: `Host\ModSaves\coop_profile.dat` 8 Б и `Host\ModSaves\vanilla\savedata.vfs` **1024 Б** (sha256 `c025467e523ca168…`, mtime 02:22:05 — записан игрой через редирект). До/после не изменились: sandbox-Documents `savedata.vfs` 1143 Б `8f631beb5c783ce8…` mtime 02:12:11 и реальный `C:\Users\kosty\OneDrive\Документы\My Games\HotlineMiami2\savedata.vfs` 1355 Б `0f509731d4d6be80…` (август 2026); `documents savedata untouched: True`.
+- **Поправка к `s223`–`s227`:** в `s223` игрок сдвинулся +22 px в стену, маркер `200605` уехал, `Enemies active` 2 → 5; в `s226` два `Space` — roll'ы, третий → `pobj=85`; в `s227` первый `Space` — roll, второй запустил финишер, игрок не вернулся (`player_found=0`, `warpent ok=0`, `Enemies active=6`). «Две казни в s223» — ошибка чтения лога; чистая казнь с возвратом живым — только `s204`.
+- **Не покрыто:** Steam Cloud / `steam_autocloud.vdf` / `userdata`, другие ПК/профили, не-staged запуск с OneDrive-профилем, поведение при `Debug`/нестандартных путях.
 
 ## 4. Что осталось сделать (по приоритету)
 
@@ -141,7 +158,7 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 
 ### Приоритет 3 — Кампания, сюжет, сохранения
 - Триггеры/диалоги/`LevelComplete`/переходы глав, выбор маски, продолжение с сохранения; сейчас кампания не синхронизируется.
-- Изоляция `savedata.vfs` / Steam Cloud: мод не должен перезаписывать оригинальные сохранения; в песочнице Host сохранение забэкаплено, реальные Steam/OneDrive-сейвы не трогать.
+- Штатные `savedata.vfs` в staged-прогоне изолированы хуками (`s233`), но Steam Cloud/`userdata` не изолируются; в не-staged запуске сохранения игры остаются общими для Windows-пользователя. Реальные Steam/OneDrive-сейвы не трогать.
 
 ### Приоритет 4 — Сетевые и релизные ворота (`ROADMAP.md`)
 - Живая матрица 2/3/4 игрока: пройти одну неизменённую главу кампании всеми составами.
@@ -153,7 +170,7 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 ## 5. Правила и грабли
 
 1. **Не изменять** оригинальные `.exe`/`.wad` в папке Steam-игры; **не включать** игровые файлы в релизные архивы; **не перезаписывать** реальные сохранения пользователя.
-2. После правок кода: Win32 Release сборка + `CTest` (16/16 после `knockdown_tracker`) + Python unittest (27 OK), затем живая проверка на процессах `HotlineMiami2.exe`. Юнит-тесты не заменяют живое доказательство.
+2. После правок кода: Win32 Release сборка + `CTest` (17/17, включая `vanilla_save_isolation`) + Python unittest (27 OK), затем живая проверка на процессах `HotlineMiami2.exe`. Юнит-тесты не заменяют живое доказательство.
 3. `work/qa`, `work/qa/out`, `work/quiet-game`, `build_*`, `dist` — ignored; коммитить только исходники/доки/тесты. Пуш:
    `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push origin main`.
 4. Sandboxie-ввод: сырые `keytap`/`clicktap`/`rclicktap` работают; `syskey` (`keybd_event`) не доходит; env-переменные не пробрасываются через `Start.exe` (использовать QA-операцию `syncmask`). В боксе `HM2P3` не вызывать `wakewindow` (процесс замолкает); в 4P-прогонах P3 — `wait 420` без `wakewindow`, P4 — `wait 720` с `wakewindow`. Иногда Sandboxie теряет синтетический ввод хоста в комнате 0 — просто перезапустить прогон.
@@ -172,9 +189,10 @@ python work\qa\run_game.py Host Client --script "Host=<abs Host script>" --scrip
 - `include/game/enemy_filter.hpp`, `include/game/door_filter.hpp`, `include/game/hm2_state.hpp` (`is_dead_player_state`: `obj=85 par=36`), `include/game/knockdown_tracker.hpp` (постоянный нокдаун хоста; CTest `knockdown_tracker`).
 - `include/net/protocol.hpp`, `include/core/version.hpp`.
 - `include/ui/room_hud.hpp`, `src/ui/overlay.cpp` — Room HUD hints для front-end/intro/pause.
-- `tests/enemy_sync_test.cpp`, `tests/level_select_test.cpp`, `tests/room_hud_test.cpp`, `tests/test_campaign_exit.py`, `tests/test_campaign_log_handoff.py` (всего 15 CTest + 27 Python-тестов).
+- `tests/enemy_sync_test.cpp`, `tests/level_select_test.cpp`, `tests/room_hud_test.cpp`, `tests/vanilla_save_test.cpp`, `tests/test_campaign_exit.py`, `tests/test_campaign_log_handoff.py` (всего 17 CTest + 27 Python-тестов).
+- `include/persist/vanilla_save_policy.hpp`, `include/persist/vanilla_save_isolation.hpp`, `src/persist/vanilla_save_isolation.cpp` — политика и хуки изоляции vanilla-сохранений.
 - `.github/workflows/build.yml` — Windows CI: configure/build/CTest/Python tests.
-- `work/qa/run_game.py` — запуск Sandboxie-стенда.
+- `work/qa/run_game.py` — запуск Sandboxie-стенда; `work/qa/run_staged.py` — staged-прогон с `-coop_instance_saves` (хэши `savedata.vfs` до/после).
 - `work/qa/s165_host.txt`, `work/qa/s165_client.txt` — эталонный 2P NEW GAME → room 15 → room 5 → room 11; логи `work/qa/out/s165-Host.log`, `s165-Client.log`.
 - `work/qa/s184_host.txt`, `s184_client.txt`, `s184_p3.txt`, `s184_p4.txt` — эталонный 4P-прогон до room 11 (`peers=4`, `EnemySync 7/7`); `work/qa/s185_client.txt` — тот же вход + `warp 330 370; fight 170 -1 42 220` (живой удар Client → `deactivated=1` → `6/6` у всех). Логи `work/qa/out/s184-*.log`, `s185-*.log`.
 - `work/qa/s179_host.txt`, `s179_client.txt` — 2P-бой в room 11 (chase + один свинг); логи `work/qa/out/s179-Host.log`, `s179-Client.log`.

@@ -101,12 +101,25 @@ void configure_instance_saves_from_command_line() {
     if (!configure_instance_saves(len && len < MAX_PATH ? exe : nullptr)) {
         HM2_LOG_WARN("PERSIST", "Instance save route rejected; cooperative persistence disabled");
     } else {
-        HM2_LOG_INFO("PERSIST", "Mod saves use staged role-local ModSaves; vanilla saves are unchanged");
+        HM2_LOG_INFO("PERSIST", "Mod saves use staged role-local ModSaves; vanilla saves are redirected after hook install");
     }
 }
 
 std::string get_save_directory() {
     return save_root().u8string();
+}
+
+bool vanilla_save_redirect_roots(std::wstring& out_vanilla_root, std::wstring& out_redirect_root) {
+    out_vanilla_root.clear();
+    out_redirect_root.clear();
+    if (!instance_requested || instance_root.empty()) return false;
+    wchar_t doc[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, doc))) return false;
+    // Same Documents folder the game resolves through SHGetFolderPathW
+    // (including OneDrive-redirected profiles).
+    out_vanilla_root = (fs::path(doc) / L"My Games" / L"HotlineMiami2").native();
+    out_redirect_root = (instance_root / L"vanilla").native();
+    return !out_vanilla_root.empty() && !out_redirect_root.empty();
 }
 
 bool backup_local_saves() {
