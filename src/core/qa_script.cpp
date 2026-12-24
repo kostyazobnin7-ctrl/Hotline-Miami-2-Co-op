@@ -661,6 +661,29 @@ void run_script_tick(int frame_counter) {
                 qa_log(b);
             }
             ++g_pc;
+        } else if (op == "walkent") {
+            // Natural WASD walk to the nearest active instance matching optional
+            // obj/parent filters, plus offset (execution approach without teleport).
+            const int32_t wo = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            const int32_t wp = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
+            const float ox = ins.args.size() > 2 ? static_cast<float>(std::atof(ins.args[2].c_str())) : 0.0f;
+            const float oy = ins.args.size() > 3 ? static_cast<float>(std::atof(ins.args[3].c_str())) : 0.0f;
+            const int frames = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 40;
+            game::ActiveInstance tgt{};
+            if (game::find_nearest_active(wo, wp, snap.local_player.x, snap.local_player.y, tgt)) {
+                g_walk_tx = tgt.x + ox;
+                g_walk_ty = tgt.y + oy;
+                g_walk_left = frames > 0 ? frames : 40;
+                g_walk_active = true;
+                g_walk_held = 0;
+                char b[192];
+                std::snprintf(b, sizeof(b), "walkent tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> target=(%.1f,%.1f)",
+                              tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, g_walk_tx, g_walk_ty);
+                qa_log(b);
+                return;
+            }
+            qa_log("walkent no match");
+            ++g_pc;
         } else if (op == "aimto") {
             if (ins.args.size() >= 2) {
                 g_aim_track_enemy = false;

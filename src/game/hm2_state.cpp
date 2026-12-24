@@ -892,6 +892,27 @@ void dump_world_enemies() {
     }
 }
 
+namespace {
+
+bool write_player_position(uintptr_t node, float x, float y) {
+    if (!is_writable(reinterpret_cast<void*>(node + 0x60), sizeof(double)) ||
+        !is_writable(reinterpret_cast<void*>(node + 0x68), sizeof(double))) return false;
+    *reinterpret_cast<double*>(node + 0x60) = static_cast<double>(x);
+    *reinterpret_cast<double*>(node + 0x68) = static_cast<double>(y);
+    uintptr_t st = 0;
+    safe_read(node + 0x10, st);
+    if (st) {
+        // GML instance variables: x at slot 41 (copies 42, 63), y at slot 44 (copies 45, 64).
+        const int x_slots[] = {41, 42, 63};
+        const int y_slots[] = {44, 45, 64};
+        for (int s : x_slots) write_gml_real(st, 0x28 + s * 16, static_cast<double>(x));
+        for (int s : y_slots) write_gml_real(st, 0x28 + s * 16, static_cast<double>(y));
+    }
+    return true;
+}
+
+} // namespace
+
 bool warp_local_player(float x, float y) {
     if (!g_exe_base) return false;
     uintptr_t world = 0;
@@ -899,37 +920,29 @@ bool warp_local_player(float x, float y) {
     uintptr_t end_node = 0, cur = 0;
     safe_read(world + 0xFA8, end_node);
     safe_read(world + 0xFAC, cur);
+    uintptr_t inactive_player = 0;
     uint32_t count = 0;
     while (cur && cur != end_node && count < 4096) {
         ++count;
         uint8_t d4 = 1, d5 = 1;
         safe_read(cur + 0xD4, d4);
         safe_read(cur + 0xD5, d5);
-        if (d4 == 0 && d5 == 0) {
-            int32_t obj18 = -1, par1c = -100;
-            safe_read(cur + 0x18, obj18);
-            safe_read(cur + 0x1C, par1c);
-            if (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT) {
-                if (!is_writable(reinterpret_cast<void*>(cur + 0x60), sizeof(double)) ||
-                    !is_writable(reinterpret_cast<void*>(cur + 0x68), sizeof(double))) return false;
-                *reinterpret_cast<double*>(cur + 0x60) = static_cast<double>(x);
-                *reinterpret_cast<double*>(cur + 0x68) = static_cast<double>(y);
-                uintptr_t st = 0;
-                safe_read(cur + 0x10, st);
-                if (st) {
-                    // GML instance variables: x at slot 41 (copies 42, 63), y at slot 44 (copies 45, 64).
-                    const int x_slots[] = {41, 42, 63};
-                    const int y_slots[] = {44, 45, 64};
-                    for (int s : x_slots) write_gml_real(st, 0x28 + s * 16, static_cast<double>(x));
-                    for (int s : y_slots) write_gml_real(st, 0x28 + s * 16, static_cast<double>(y));
-                }
-                return true;
-            }
+        const bool active = (d4 == 0 && d5 == 0);
+        int32_t obj18 = -1, par1c = -100;
+        safe_read(cur + 0x18, obj18);
+        safe_read(cur + 0x1C, par1c);
+        if (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT) {
+            if (active) return write_player_position(cur, x, y);
+            // During an execution finisher the player slot is deactivated
+            // (status shows player_found=0, pobj=-1). Remember it so a warp
+            // issued mid-finisher still moves the character when it returns.
+            if (!inactive_player) inactive_player = cur;
         }
         uintptr_t nxt = 0;
         if (!safe_read(cur + 0xD8, nxt)) break;
         cur = nxt;
     }
+    if (inactive_player) return write_player_position(inactive_player, x, y);
     return false;
 }
 
