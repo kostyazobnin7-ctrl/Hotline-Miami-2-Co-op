@@ -273,6 +273,7 @@ void fight_step() {
     if (!g_fight_active) return;
     const auto& snap = get_latest_game_snapshot();
     if (!snap.valid || !snap.local_player.found || g_fight_left <= 0) {
+        walk_set_held(0);
         char b[160];
         std::snprintf(b, sizeof(b), "fight end frames_left=%d swings=%d", g_fight_left, g_fight_swings);
         qa_log(b);
@@ -284,6 +285,7 @@ void fight_step() {
     if (g_fight_cooldown > 0) --g_fight_cooldown;
     game::ActiveInstance tgt{};
     if (!game::find_nearest_active(g_fight_obj, g_fight_par, snap.local_player.x, snap.local_player.y, tgt)) {
+        walk_set_held(0);
         char b[160];
         std::snprintf(b, sizeof(b), "fight cleared swings=%d frames_used=%d",
                       g_fight_swings, g_fight_total - g_fight_left);
@@ -306,12 +308,19 @@ void fight_step() {
     const float ddx = tgt.x - snap.local_player.x;
     const float ddy = tgt.y - snap.local_player.y;
     const float dist = std::sqrt(ddx * ddx + ddy * ddy);
+    // Close the distance with WASD while the target is outside strike range.
+    uint8_t move = 0;
+    if (dist > g_fight_range * 0.80f) {
+        if (ddx < -4.0f) move |= 1; else if (ddx > 4.0f) move |= 2;
+        if (ddy < -4.0f) move |= 4; else if (ddy > 4.0f) move |= 8;
+    }
+    walk_set_held(move);
     const int elapsed = g_fight_total - g_fight_left;
     if (elapsed == 1 || elapsed % 30 == 0) {
         char tb[224];
-        std::snprintf(tb, sizeof(tb), "fight tick=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f) on=%d",
+        std::snprintf(tb, sizeof(tb), "fight tick=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f) on=%d move=%u",
                       elapsed, tgt.object_index, tgt.parent_index, tgt.instance_id,
-                      tgt.x, tgt.y, dist, cx, cy, on_target ? 1 : 0);
+                      tgt.x, tgt.y, dist, cx, cy, on_target ? 1 : 0, static_cast<unsigned>(move));
         qa_log(tb);
     }
     if (on_target && dist <= g_fight_range && g_fight_cooldown <= 0) {

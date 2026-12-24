@@ -11,11 +11,11 @@
 [Быстрый старт](#быстрый-старт) · [Что работает](#что-работает) · [Проверка](#проверка) · [Структура](#структура-репозитория) · [Дорожная карта](ROADMAP.md) · [English](#english)
 
 > [!IMPORTANT]
-> **1.1.0-dev.4 — сборка для разработки, не готовый релиз.** В Sandboxie на одном ПК подтверждены синхронизация врагов в туториале и вход двух игроков в первую боевую сцену **Down Under** (room 11: `peers=2`, 7 врагов, `EnemySync 7/7`). Полное прохождение боевой главы и кампании, урон/оружие/трупы, триггеры и диалоги, игра на разных физических ПК и изоляция штатных сохранений HM2/Steam Cloud пока не подтверждены.
+> **1.1.0-dev.4 — сборка для разработки, не готовый релиз.** В Sandboxie на одном ПК подтверждены синхронизация врагов в туториале и живой кооп в первой боевой сцене **Down Under** (room 11): вход **2, 3 и 4 игроков** (`peers=4`, 7 врагов, `EnemySync 7/7` на всех клиентах) и боевое событие в составе 4 игроков — удар клиента → `deactivated=1` на хосте → `6/6` и `Client suppressed` у P3/P4. Полное прохождение боевой главы и кампании, урон/оружие/трупы/респавн, триггеры и диалоги, игра на разных физических ПК и изоляция штатных сохранений HM2/Steam Cloud пока не подтверждены.
 
-![Host и Client в первой боевой сцене Down Under, комната 11](docs/screenshots/20-down-under-2p-room11.png)
+![Четыре игрока в первой боевой сцене Down Under, комната 11](docs/screenshots/21-room11-4p-combat-sync.png)
 
-*Host + Client в комнате 11 после входа через NEW GAME → комната 15 → титульная карточка → боевая сцена. Sandboxie, синтетический ввод, 24.12.2026; у клиента применены все 7 врагов с хоста.*
+*`s185`: Host, Client, P3 и P4 в комнате 11 после NEW GAME → комната 15 → титульная карточка → боевая сцена. Клиент бьёт врага `100783`; хост деактивирует его (`deactivated=1`), P3/P4 подавляют локальную копию, у всех `EnemySync 6/6`. Sandboxie, синтетический ввод, 24.12.2026.*
 
 ## Быстрый старт
 
@@ -39,15 +39,15 @@ ctest --test-dir build_dev2 -C Release --output-on-failure
 | --- | --- |
 | Лобби на 4 слота, маски, Host/Join и Ready/Start | Standalone-loopback и локальные прогоны на одном ПК; кадр лобби ниже — архивный. |
 | UDP, позиции и анимации игроков, двери, `RoomFlow`, пауза и рестарт | Сетевая логика и локальные прогоны; форсированный `RoomFlow` разрешён только для проверенной цепочки `0 → 118 → 7`, остальные переходы клиент проходит сам. |
-| Синхронизация врагов (протокол v4) | `EnemySync` (хост → клиенты, 10 Гц, до 24 врагов: позиция/угол) и `CombatEvent` (`Kill` от клиента с повтором 160 мс до 3 с). Живые прогоны: 2 и 4 процесса в комнате 2 (`3/3`, kill → `deactivated=1`, `Client suppressed`), комната 8 на хосте (3 врага, `obj=125` убит), **room 11: Host + Client, `peers=2`, 7 врагов, `EnemySync 7/7`** (`s165`). |
-| Вход в кампанию | NEW GAME: `265 → 0 → 82 → 15`; комната 15 — играбельная сцена Down Under, выход в комнату 5 (титульная карточка) и комнату 11 (первая боевая сцена). В `s165` оба процесса прошли путь самостоятельно и встретились в room 11. |
+| Синхронизация врагов (протокол v4) | `EnemySync` (хост → клиенты, 10 Гц, до 24 врагов: позиция/угол) и `CombatEvent` (`Kill` от клиента с повтором 160 мс до 3 с). Живые прогоны: 2 и 4 процесса в комнате 2 (`3/3`, kill → `deactivated=1`, `Client suppressed`), комната 8 на хосте (3 врага, `obj=125` убит), **room 11: 2 игрока (`s165`, `s179`) и 4 игрока (`s184`, `s185`: `peers=4`, `7/7` → удар Client → `deactivated=1` на хосте → `6/6` и `Client suppressed` у P3/P4)**. |
+| Вход в кампанию | NEW GAME: `265 → 0 → 82 → 15`; комната 15 — играбельная сцена Down Under, выход в комнату 5 (титульная карточка) и комнату 11 (первая боевая сцена). В `s165` (2 игрока), `s167` (3 игрока) и `s184`/`s185` (4 игрока) процессы прошли путь самостоятельно и встретились в room 11; карточка маски снимается `Enter`, после чего сцена активна. |
 | Профиль мода `coop_profile.dat` и `SaveSync` | `-coop_instance_saves` отделяет только данные мода на подготовленном стенде, не `savedata.vfs` и не Steam Cloud. |
 
 **Пока не реализовано:** урон, оглушение, оружие в руках, снаряды, нативная анимация смерти/труп на клиенте и респавн; триггеры кампании, диалоги, `LevelComplete` и переходы глав; полное прохождение боевой главы; естественный выход клиента из туториальной комнаты 2 после подавления врагов; изоляция `savedata.vfs`/Steam Cloud; проверка на разных ПК, с потерей пакетов, физическим вводом и Alt-Tab. Подробнее: [известные проблемы](docs/KNOWN_ISSUES.md).
 
 ## Проверка
 
-**Текущая цель:** пройти первую боевую сцену (room 11) от входа до завершения на Host + Client, затем повторить на 3 и 4 игроках, добавить синхронизацию боевых эффектов и сюжетных переходов и проверить работу на отдельных ПК. [Критерии готовности →](ROADMAP.md)
+**Текущая цель:** пройти первую боевую сцену (room 11) от входа до `LevelComplete` на 2–4 игроках, добавить синхронизацию урона/оружия/смертей/респавна и сюжетных переходов, затем проверить работу на отдельных ПК. [Критерии готовности →](ROADMAP.md)
 
 Автотесты на текущем HEAD:
 
@@ -95,7 +95,7 @@ CI-сборка и тесты для Windows: [`.github/workflows/build.yml`](.g
 
 Unofficial **2–4 player** Windows x86 co-op mod for Hotline Miami 2: Wrong Number. Development build `1.1.0-dev.4`, protocol `HM2C v4`; all players need the same mod version.
 
-Verified locally in Sandboxie on one PC with synthetic input: enemy synchronization in the tutorial and with two players in the first combat scene, **Down Under (room 11: `peers=2`, 7 enemies, `EnemySync 7/7`)**, reached through the normal NEW GAME flow. Not yet verified: full mission/campaign completion, damage/weapons/corpses, campaign triggers and dialogues, multi-PC play, physical input/Alt-Tab, and vanilla `savedata.vfs` / Steam Cloud isolation. Current tests: **CTest 15/15**, **Python unittest 27 OK**.
+Verified locally in Sandboxie on one PC with synthetic input: enemy synchronization in the tutorial; **2, 3 and 4 players** reaching the first combat scene, **Down Under (room 11)** through the normal NEW GAME flow (`s184`: `peers=4`, 7 enemies, `EnemySync 7/7` on all clients); and a **4-player combat event** (`s185`: Client punches enemy `100783` → host `deactivated=1` → `EnemySync 6/6` plus `Client suppressed` on P3 and P4). Not yet verified: full mission/campaign completion, full damage/weapon/corpse/respawn replication, campaign triggers and dialogues, multi-PC play, physical input/Alt-Tab, and vanilla `savedata.vfs` / Steam Cloud isolation. Current tests: **CTest 15/15**, **Python unittest 27 OK**.
 
 ---
 
