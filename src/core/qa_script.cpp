@@ -520,6 +520,11 @@ void hunt_step() {
         const float nx = tgt.x + ux * g_hunt_standoff;
         const float ny = tgt.y + uy * g_hunt_standoff;
         const bool ok = game::warp_local_player(nx, ny);
+        // The camera jump after the warp displaces the world cursor (s318:
+        // cur=(507.6,342.5) while the target was at (507.5,399.6)), so the
+        // servo aim needed ~8 extra frames and the enemy's swing landed first.
+        // Put the cursor straight back on the target to swing at settle+1.
+        game::warp_cursor(tgt.x, tgt.y);
         ++g_hunt_warps;
         g_hunt_settle_left = g_hunt_settle_need;
         g_hunt_aim_settle = 0;
@@ -532,6 +537,7 @@ void hunt_step() {
         return;
     }
     if (on_target && dist <= g_hunt_range && g_hunt_cooldown <= 0) {
+        game::warp_cursor(tgt.x, tgt.y);
         ui::inject_raw_mouse_button(0, true);
         g_click_releases.push_back({0, 5, false, -1, -1});
         g_hunt_cooldown = 16;
