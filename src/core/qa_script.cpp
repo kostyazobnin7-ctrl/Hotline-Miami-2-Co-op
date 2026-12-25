@@ -526,13 +526,17 @@ void hunt_step() {
         // Put the cursor straight back on the target to swing at settle+1.
         game::warp_cursor(tgt.x, tgt.y);
         ++g_hunt_warps;
-        g_hunt_settle_left = g_hunt_settle_need;
+        // The crawler 186 shoots back within ~5 frames of a close warp (s320:
+        // warp2 at frame 64, player_dead at frame 69 before the 9-frame settle
+        // ended). Swing on the first frame after the warp for it.
+        const int settle = (tgt.object_index == 186 && g_hunt_settle_need > 1) ? 1 : g_hunt_settle_need;
+        g_hunt_settle_left = settle;
         g_hunt_aim_settle = 0;
         g_hunt_aim_wait = 0;
         char b[256];
         std::snprintf(b, sizeof(b), "hunt warp=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f settle=%d ok=%d",
                       g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
-                      g_hunt_settle_need, ok ? 1 : 0);
+                      settle, ok ? 1 : 0);
         qa_log(b);
         return;
     }
@@ -724,7 +728,9 @@ void finishall_step() {
                 // Melee 170/183/184 kill from ~3-4 px: landing 4 px from a target
                 // that stands still lost the race in s318 (h783). Stand 10 px
                 // off; the crawler 186 flees, so keep 4 px there (s307/s317).
-                g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 10.0f; g_hunt_settle_need = 9;
+                g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 10.0f;
+                g_hunt_settle_need = (tobj == 186) ? 1 : 9;
+                g_hunt_max_swings = (tobj == 186) ? 2 : 1;
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_swung_id = 0;
