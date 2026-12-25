@@ -305,6 +305,30 @@ static uint8_t __fastcall hook_RoomManager_Step(void* this_rm, void* edx) {
     }
     bool transitioned = (new_room != pre_room) || (new_room_ptr != prev_room_ptr) ||
                         (pre_pending != -1) || (pre_global != pre_room && pre_global >= 0);
+    // mod_main's "Room changed" only fires when the numeric room id changes in
+    // Present. A same-id room swap (next floor) or a pending request leaves no
+    // trace in a solo log, so record every distinct transition verdict here.
+    if (transitioned) {
+        const int32_t ptr_changed = (new_room_ptr != prev_room_ptr) ? 1 : 0;
+        static int32_t last_pre = -99999, last_new = -99999, last_ptr = -1,
+                       last_pending = -99999, last_global = -99999, last_override = -99999;
+        if (pre_room != last_pre || new_room != last_new || ptr_changed != last_ptr ||
+            pre_pending != last_pending || pre_global != last_global ||
+            applied_override != last_override) {
+            HM2_LOG_INFO("ROOM_TRACE", "transitioned pre=" + std::to_string(pre_room) +
+                         " new=" + std::to_string(new_room) +
+                         " ptr_changed=" + std::to_string(ptr_changed) +
+                         " pending=" + std::to_string(pre_pending) +
+                         " global=" + std::to_string(pre_global) +
+                         " override=" + std::to_string(applied_override));
+            last_pre = pre_room;
+            last_new = new_room;
+            last_ptr = ptr_changed;
+            last_pending = pre_pending;
+            last_global = pre_global;
+            last_override = applied_override;
+        }
+    }
     if (g_post_step_cb) {
         g_post_step_cb(new_room, transitioned);
     }
