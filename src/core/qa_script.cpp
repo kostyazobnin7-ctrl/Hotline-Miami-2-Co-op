@@ -733,28 +733,25 @@ void finishall_step() {
             if (tid != 0) {
                 ++g_fa_guard_count;
                 g_hunt_obj = -1; g_hunt_par = -1; g_hunt_id = tid;
-                g_hunt_range = 18.0f; g_hunt_total = 200; g_hunt_max_swings = 1;
-                // Melee 170/183/184 kill from ~3-4 px: landing 4 px from a target
-                // that stands still lost the race in s318 (h783). Stand 10 px
-                // off; the crawler 186 flees, so keep 4 px there (s307/s317).
-                // A guard hunt must swing before the target closes in: settle=2
-                // (s323: 201049 was 3 px from the player when the 9-frame
-                // settle ended and hit first; with settle=2 the swing lands
-                // while it is still ~7 px away).
+                g_hunt_range = 18.0f; g_hunt_total = 200; g_hunt_max_swings = 2;
+                // Guard strikes always land on the player's side and swing on
+                // the 2nd frame after the warp:
+                //  - standoff 10 px for melee 170/183/184 (4 px only for the
+                //    fleeing crawler 186, which corners at the wall);
+                //  - backstab (beyond) is wrong for a guard: a 170 running at
+                //    the player runs straight into the landing spot (s323:
+                //    201049 at 3 px, swing lost; s324: 100784 at 6.7 px, the
+                //    guard's swing missed and the player died on frame 11);
+                //  - settle=1: the swing must beat the target's own hit
+                //    (186 proved it: hit on the 2nd frame, dist 4-5.5).
                 g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 10.0f;
-                g_hunt_settle_need = (tobj == 186) ? 1 : 2;
-                g_hunt_max_swings = (tobj == 186) ? 2 : 1;
+                g_hunt_settle_need = 1;
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_cursor_snapped = 0;
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
-                // Backstab (far side) works for melee 170/184, but for the
-                // fleeing crawler 186 it makes the player hop sides while the
-                // target ping-pongs between x~474 and x~491 until the player
-                // dies (s315). Chasing from the player's side corners it at
-                // the wall (s307: 5 warps, hit at dist 4.0).
-                g_hunt_beyond = (tobj != 186);
+                g_hunt_beyond = false;
                 g_hunt_sub = true;
                 g_hunt_active = true;
                 g_fa_stage = 7;
