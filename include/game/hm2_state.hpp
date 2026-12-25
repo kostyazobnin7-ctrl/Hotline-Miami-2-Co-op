@@ -46,9 +46,21 @@ struct EnemyState {
 // 11); after death the same par=36 slot switches to obj=85 (live room 11,
 // s199-s209: pobj=85 with "PRESS R TO RESTART", while alive reads pobj=185).
 inline constexpr int32_t OBJ_PLAYER_FAMILY = 36;
+inline constexpr int32_t OBJ_PLAYER_PARENT = 36;
+inline constexpr int32_t OBJ_PLAYER_DEFAULT = 35;
 inline constexpr int32_t OBJ_PLAYER_DEAD = 85;
 inline constexpr bool is_dead_player_state(int32_t object_index, int32_t parent_index) {
     return parent_index == OBJ_PLAYER_FAMILY && object_index == OBJ_PLAYER_DEAD;
+}
+
+// The local player is located by its family root (par=36) rather than by the
+// live character object: after death the same slot switches to obj=85, and
+// local_player.found must stay true so Host EnemySync snapshots and client
+// kill reports keep flowing while the host lies dead (s307: player_found=1,
+// pobj=85, enemies still broadcast). OBJ_PLAYER_DEFAULT (35) is the room 2 /
+// menu slot before the family root appears.
+inline constexpr bool is_local_player_candidate(int32_t object_index, int32_t parent_index) noexcept {
+    return parent_index == OBJ_PLAYER_PARENT || object_index == OBJ_PLAYER_DEFAULT;
 }
 
 struct GameSnapshot {

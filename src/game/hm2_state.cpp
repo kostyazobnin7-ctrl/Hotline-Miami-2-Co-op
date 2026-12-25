@@ -28,8 +28,7 @@ RoomPostStepCb g_post_step_cb = nullptr;
 // Player: obj=35, par=36 (objPlayer family); Cursor: obj=38 (objEffector);
 // obj=2300 is /Player/objPlayerGhost: live samples place it at exactly
 // view0 + (240,135) (camera center), so it is NOT the SDL mouse and not the camera.
-constexpr int32_t OBJ_PLAYER_PARENT = 36;
-constexpr int32_t OBJ_PLAYER_DEFAULT = 35;
+// OBJ_PLAYER_PARENT / OBJ_PLAYER_DEFAULT / is_local_player_candidate come from hm2_state.hpp.
 constexpr int32_t OBJ_PLAYER_GHOST = 2300;
 
 constexpr int32_t ROOM_SPLASH = 386;
@@ -180,7 +179,7 @@ GameSnapshot read_game_snapshot() {
                 }
 
                 if (snap.room_id > 0 && snap.room_id != ROOM_SPLASH && snap.room_id != ROOM_MENU &&
-                    !snap.local_player.found && (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT)) {
+                    !snap.local_player.found && is_local_player_candidate(obj18, par1c)) {
                     uintptr_t st = 0;
                     safe_read(cur + 0x10, st);
                     snap.local_player.found = true;
@@ -963,7 +962,7 @@ bool warp_local_player(float x, float y) {
         int32_t obj18 = -1, par1c = -100;
         safe_read(cur + 0x18, obj18);
         safe_read(cur + 0x1C, par1c);
-        if (par1c == OBJ_PLAYER_PARENT || obj18 == OBJ_PLAYER_DEFAULT) {
+        if (is_local_player_candidate(obj18, par1c)) {
             if (active) return write_instance_xy(cur, x, y);
             // During an execution finisher the player slot is deactivated
             // (status shows player_found=0, pobj=-1). Remember it so a warp

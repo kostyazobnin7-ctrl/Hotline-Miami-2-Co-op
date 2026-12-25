@@ -1,4 +1,5 @@
 #include "net/net_session.hpp"
+#include "core/kill_report_policy.hpp"
 #include "game/door_filter.hpp"
 #include "game/enemy_filter.hpp"
 #include "game/hm2_state.hpp"
@@ -20,6 +21,15 @@ static_assert(game::is_dead_player_state(85, 36));
 static_assert(!game::is_dead_player_state(185, 36));
 static_assert(!game::is_dead_player_state(35, 36));
 static_assert(!game::is_dead_player_state(85, 171));
+
+// Player presence for EnemySync: the family slot keeps local_player.found=true
+// after death (obj=85, par=36), so host snapshots and client kill reports do
+// not stop when the host dies (s307: player_found=1, pobj=85).
+static_assert(game::is_local_player_candidate(85, 36));
+static_assert(game::is_local_player_candidate(185, 36));
+static_assert(game::is_local_player_candidate(35, 36));
+static_assert(!game::is_local_player_candidate(170, 171));
+static_assert(!game::is_local_player_candidate(51, 50));
 
 int main() {
     // Enemy family classification: regular enemies (par 50), victims (1337),
@@ -265,6 +275,29 @@ int main() {
             if (!c->consume_pending_enemy_sync(got) || got.count != 0 || got.seq != 2) return 33;
         }
         h2.stop(); c1.stop(); c2.stop(); c3.stop();
+    }
+
+    // Client kill-report policy (84547d5, core/kill_report_policy.hpp): a kill
+    // is reported whenever the fresh host snapshot still lists the enemy and
+    // no report is pending - distance is not a gate. The long-range case that
+    // used to fail (kill >110 px away never reached the host) must report.
+    {
+        using core::should_report_client_kill;
+        using core::should_suppress_client_enemy;
+        static_assert(should_report_client_kill(true, true, false));
+        static_assert(!should_report_client_kill(false, true, false)); // stale snapshot
+        static_assert(!should_report_client_kill(true, false, false)); // host already dropped it
+        static_assert(!should_report_client_kill(true, true, true));   // report pending
+        static_assert(should_suppress_client_enemy(true, false, false));
+        static_assert(!should_suppress_client_enemy(true, true, false));   // truncated snapshot
+        static_assert(!should_suppress_client_enemy(true, false, true));   // report pending
+        static_assert(!should_suppress_client_enemy(false, false, false)); // stale snapshot
+        const bool long_range_kill_reports = should_report_client_kill(true, true, false);
+        const bool stale_snapshot_stays_silent = !should_report_client_kill(false, true, false);
+        const bool pending_report_not_duplicated = !should_report_client_kill(true, true, true);
+        const bool truncated_snapshot_not_suppressed = !should_suppress_client_enemy(true, true, false);
+        if (!long_range_kill_reports || !stale_snapshot_stays_silent ||
+            !pending_report_not_duplicated || !truncated_snapshot_not_suppressed) return 34;
     }
 
     std::puts("Enemy sync: host snapshot delivery, validation, combat events, 4-peer fan-out and manual-plan RoomFlow passed");

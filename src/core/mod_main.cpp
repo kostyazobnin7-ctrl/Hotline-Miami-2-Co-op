@@ -1,3 +1,4 @@
+#include "core/kill_report_policy.hpp"
 #include "core/mod_main.hpp"
 #include "core/qa_script.hpp"
 #include "core/room_flow_policy.hpp"
@@ -449,8 +450,11 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 }
                 const auto locals_now = game::read_world_enemies();
 
+                const bool fresh_snapshot = snap_room == gsnap.room_id && snap_ms != 0 &&
+                                            now_ms - snap_ms < 1000;
+
                 // 1) Local kill/knockdown detection -> pending report to host.
-                if ((client_sync_mask() & 4u) == 0 && snap_room == gsnap.room_id && snap_ms != 0 && now_ms - snap_ms < 1000) {
+                if ((client_sync_mask() & 4u) == 0) {
                     for (const auto& prev : prev_local) {
                         bool still_local = false;
                         for (const auto& cur : locals_now)
@@ -459,15 +463,10 @@ void process_present_frame(IDirect3DDevice9* dev) {
                         bool host_alive = false;
                         for (const auto& he : snap_enemies)
                             if (he.instance_id == prev.instance_id) { host_alive = true; break; }
-                        if (!host_alive) continue;
-                        // Host-authoritative report: the enemy was in the fresh host
-                        // snapshot (host_alive) and vanished locally. No distance gate -
-                        // a long-range kill past 110 px otherwise never reaches the host,
-                        // stays alive in host snapshots and blocks the room-clear chain.
                         bool already = false;
                         for (const auto& pr : pending_reports)
                             if (pr.instance_id == prev.instance_id) { already = true; break; }
-                        if (already) continue;
+                        if (!should_report_client_kill(fresh_snapshot, host_alive, already)) continue;
                         pending_reports.push_back({prev.instance_id, prev.object_index, prev.x, prev.y, now_ms, 0});
                     }
                 }
@@ -498,7 +497,6 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 }
 
                 // 3) Retry kill reports until the host snapshot drops that enemy (or 3 s).
-                const bool fresh_snapshot = snap_room == gsnap.room_id && snap_ms != 0 && now_ms - snap_ms < 1000;
                 for (auto it = pending_reports.begin(); it != pending_reports.end();) {
                     bool host_has = false;
                     for (const auto& he : snap_enemies)
@@ -533,7 +531,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
                 }
 
                 // 4) Local enemies absent from a fresh host snapshot were removed by host.
-                if ((client_sync_mask() & 2u) == 0 && fresh_snapshot && !snap_truncated) {
+                if ((client_sync_mask() & 2u) == 0) {
                     for (const auto& loc : locals_now) {
                         bool listed = false;
                         for (const auto& he : snap_enemies)
@@ -542,7 +540,7 @@ void process_present_frame(IDirect3DDevice9* dev) {
                         bool pending_local = false;
                         for (const auto& pr : pending_reports)
                             if (pr.instance_id == loc.instance_id) { pending_local = true; break; }
-                        if (pending_local) continue;
+                        if (!should_suppress_client_enemy(fresh_snapshot, snap_truncated, pending_local)) continue;
                         const int down = game::deactivate_world_enemy(loc.instance_id, loc.object_index, loc.x, loc.y);
                         if (down) {
                             HM2_LOG_INFO("COMBAT", "Client suppressed enemy=" + std::to_string(loc.instance_id) +
