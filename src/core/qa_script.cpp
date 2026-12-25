@@ -98,6 +98,7 @@ int g_hunt_left = 0, g_hunt_total = 0, g_hunt_max_swings = 1, g_hunt_swings = 0;
 int g_hunt_settle_need = 9, g_hunt_settle_left = 0, g_hunt_cooldown = 0;
 int g_hunt_verify_left = 0, g_hunt_aim_settle = 0, g_hunt_warps = 0, g_hunt_aim_wait = 0;
 int32_t g_hunt_swung_id = 0; // instance id of the target the last swing was aimed at
+int32_t g_hunt_lock_id = 0;  // wildcard hunts lock onto the first matching target until it leaves
 bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
 bool g_hunt_beyond = false;  // warp to the far side of the target (guard backstab)
 
@@ -444,8 +445,9 @@ void hunt_step() {
     --g_hunt_left;
     if (g_hunt_cooldown > 0) --g_hunt_cooldown;
     game::ActiveInstance tgt{};
+    const int32_t want_id = (g_hunt_id != 0) ? g_hunt_id : g_hunt_lock_id;
     if (!game::find_nearest_active(g_hunt_obj, g_hunt_par, snap.local_player.x, snap.local_player.y, tgt,
-                                   1.0e9f, g_hunt_id)) {
+                                   1.0e9f, want_id)) {
         char b[224];
         std::snprintf(b, sizeof(b), "hunt done hit=%d swings=%d warps=%d frames_used=%d",
                       (g_hunt_swings > 0 || g_hunt_verify_left > 0) ? 1 : 0, g_hunt_swings, g_hunt_warps, elapsed);
@@ -453,6 +455,7 @@ void hunt_step() {
         end_hunt();
         return;
     }
+    if (g_hunt_id == 0 && g_hunt_lock_id == 0) g_hunt_lock_id = tgt.instance_id;
     if (g_hunt_verify_left > 0) {
         // A swing was thrown; verify THE swung target (not just "any target
         // matching the wildcard filter") left the active list.
@@ -638,8 +641,25 @@ void finishall_step() {
         return;
     }
     if (g_fa_stage == 0) {
-        // PRE: let the knocked-down marker appear / finish sliding.
-        if (g_fa_timer > 0) { --g_fa_timer; return; }
+        // PRE: let the knocked-down marker appear / finish sliding. Break early
+        // when an awake enemy is closing in on the player and a marker already
+        // exists: the guard in CHECK knocks the chaser down first (s308: 100784
+        // followed the player to the safe point and killed him during pre_wait).
+        if (g_fa_timer > 0) {
+            if (g_fa_guard_radius > 0.0f && snap.valid && snap.local_player.found) {
+                game::ActiveInstance m0{};
+                if (game::find_nearest_active(80, -100, snap.local_player.x, snap.local_player.y, m0, 1.0e9f, 0)) {
+                    const auto enemies = game::read_world_enemies();
+                    const float r2 = g_fa_guard_radius * g_fa_guard_radius;
+                    for (const auto& e : enemies) {
+                        if (e.object_index == 229 || e.object_index == 230) continue;
+                        const float dx = e.x - snap.local_player.x, dy = e.y - snap.local_player.y;
+                        if (dx * dx + dy * dy < r2) { g_fa_timer = 0; break; }
+                    }
+                }
+            }
+            if (g_fa_timer > 0) { --g_fa_timer; return; }
+        }
         g_fa_stage = 1;
         return;
     }
@@ -654,7 +674,8 @@ void finishall_step() {
         }
         if (g_fa_attempts >= g_fa_max_frames / 100 + g_fa_rounds * 3) { finish("attempt_limit"); return; }
         // Guard: awake enemies near the marker walk in and interrupt the
-        // execution (killing the hidden player, s303). Knock the nearest one down.
+        // execution (killing the hidden player, s303); awake enemies near the
+        // player kill him at the safe point (s308). Knock the nearest one down.
         if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12) {
             const auto enemies = game::read_world_enemies();
             int32_t tid = 0, tobj = 0;
@@ -663,7 +684,10 @@ void finishall_step() {
                 if (e.object_index == 229 || e.object_index == 230) continue; // sleepers stay passive
                 const float dx = e.x - m.x, dy = e.y - m.y;
                 const float d2 = dx * dx + dy * dy;
-                if (d2 < best) { best = d2; tid = e.instance_id; tobj = e.object_index; tx = e.x; ty = e.y; }
+                const float px = e.x - snap.local_player.x, py = e.y - snap.local_player.y;
+                const float p2 = px * px + py * py;
+                const float d = (d2 < p2) ? d2 : p2;
+                if (d < best) { best = d; tid = e.instance_id; tobj = e.object_index; tx = e.x; ty = e.y; }
             }
             if (tid != 0) {
                 ++g_fa_guard_count;
@@ -673,6 +697,7 @@ void finishall_step() {
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_swung_id = 0;
+                g_hunt_lock_id = 0;
                 g_hunt_beyond = true;
                 g_hunt_sub = true;
                 g_hunt_active = true;
@@ -1008,6 +1033,7 @@ void run_script_tick(int frame_counter) {
             g_hunt_warps = 0;
             g_hunt_aim_wait = 0;
             g_hunt_swung_id = 0;
+            g_hunt_lock_id = 0;
             g_hunt_beyond = false;
             g_hunt_sub = false;
             g_hunt_active = true;
