@@ -540,7 +540,7 @@ void hunt_step() {
         g_hunt_settle_left = settle;
         g_hunt_aim_settle = 0;
         g_hunt_aim_wait = 0;
-        g_hunt_cursor_snapped = (tgt.object_index == 186) ? 4 : 0;
+        g_hunt_cursor_snapped = 4;
         char b[256];
         std::snprintf(b, sizeof(b), "hunt warp=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f settle=%d ok=%d",
                       g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
@@ -737,8 +737,12 @@ void finishall_step() {
                 // Melee 170/183/184 kill from ~3-4 px: landing 4 px from a target
                 // that stands still lost the race in s318 (h783). Stand 10 px
                 // off; the crawler 186 flees, so keep 4 px there (s307/s317).
+                // A guard hunt must swing before the target closes in: settle=2
+                // (s323: 201049 was 3 px from the player when the 9-frame
+                // settle ended and hit first; with settle=2 the swing lands
+                // while it is still ~7 px away).
                 g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 10.0f;
-                g_hunt_settle_need = (tobj == 186) ? 1 : 9;
+                g_hunt_settle_need = (tobj == 186) ? 1 : 2;
                 g_hunt_max_swings = (tobj == 186) ? 2 : 1;
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
