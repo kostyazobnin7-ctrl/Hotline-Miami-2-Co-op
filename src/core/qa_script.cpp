@@ -804,6 +804,29 @@ void finishall_step() {
     }
     if (g_fa_stage == 3) {
         if (g_fa_timer > 0) { --g_fa_timer; return; }
+        // An awake enemy can cross guard_radius during the Space settle and
+        // interrupt the execution (s325: 100784 was 100-105 px at CHECK, ran
+        // to the marker in 0.8 s, frames=27 pobj=85). Re-check right before
+        // Space and go back to CHECK so the guard knocks it down first.
+        if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12) {
+            for (const auto& e : game::read_world_enemies()) {
+                if (e.object_index == 229 || e.object_index == 230) continue;
+                if (e.object_index == 183) {
+                    game::ActiveInstance mm{};
+                    if (game::find_nearest_active(80, -100, e.x, e.y, mm, 64.0f, 0)) continue;
+                }
+                const float dx = e.x - g_fa_marker_x, dy = e.y - g_fa_marker_y;
+                if (dx * dx + dy * dy <= 120.0f * 120.0f) {
+                    char b[224];
+                    std::snprintf(b, sizeof(b), "finishall pre-space guard round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f",
+                                  g_fa_executed + 1, e.object_index, e.instance_id, e.x, e.y,
+                                  std::sqrt(dx * dx + dy * dy));
+                    qa_log(b);
+                    g_fa_stage = 1;
+                    return;
+                }
+            }
+        }
         ui::inject_raw_key(VK_SPACE, true);
         g_key_releases.push_back({VK_SPACE, 3});
         char b[192];
