@@ -19,10 +19,16 @@
 // marker (kills) are never remembered, so a legitimate reinforcement spawning
 // near a corpse is not suppressed.
 //
+// Remembering a knockdown as a drop must be separated from wake-ups of a
+// sleeping enemy (obj=229/230): sleepers never drop from a punch, their vanish
+// is a wake-up or death. A fresh enemy appearing on the sleeper's last spot
+// within kSleepingLinkRadius is that wake-up, not a revive.
+//
 // Pure standard C++ (no Windows or game-process dependencies); verified by
 // tests/knockdown_tracker_test.cpp.
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -48,16 +54,25 @@ struct KnockdownRevive {
 class KnockdownTracker {
 public:
     // A knocked-out body can slide with knockback: the marker may sit up to
-    // ~50 px from where the enemy was last seen (s208: 46 px). A revived enemy
-    // appears at the body, so both links use the same generous radius.
-    static constexpr float kLinkRadius = 100.0f;
+    // ~50 px from where the enemy was last seen (s208: 46 px).
+    static constexpr float kMarkerLinkRadius = 100.0f;
+    // A revived enemy appears at the body, which stays close to where the
+    // victim was last seen (observed revives: 1.8-34.9 px).
+    static constexpr float kReviveLinkRadius = 50.0f;
     // A knocked-out enemy gets up after ~7 s; allow a wide margin before the
     // memory expires.
     static constexpr uint32_t kReviveWindowMs = 15000;
+    // Real revives take at least ~2.4 s (observed 2417..4031 ms); a fresh
+    // instance within the first second is a spawn, not a get-up.
+    static constexpr uint32_t kMinReviveDelayMs = 1000;
+    // A fresh enemy appearing this close to a vanished sleeper's last spot is
+    // its wake-up (s326: 0 px, s329: 0 px), never a knockdown revive.
+    static constexpr float kSleepingLinkRadius = 8.0f;
 
     void reset() {
         last_.clear();
         dropped_.clear();
+        sleeping_gone_.clear();
         pending_.clear();
     }
 
@@ -68,6 +83,10 @@ public:
         erase_pending(instance_id);
         for (auto it = dropped_.begin(); it != dropped_.end();) {
             if (it->instance_id == instance_id) it = dropped_.erase(it);
+            else ++it;
+        }
+        for (auto it = sleeping_gone_.begin(); it != sleeping_gone_.end();) {
+            if (it->instance_id == instance_id) it = sleeping_gone_.erase(it);
             else ++it;
         }
     }
@@ -93,33 +112,51 @@ public:
         }
 
         // 2) Remember enemies that vanished next to a knocked-out marker.
+        //    A sleeping enemy (obj 229/230) is never a knockdown: its vanish is
+        //    a wake-up or death, so remember the spot separately instead.
         for (const auto& prev : last_) {
             if (find_id(current, prev.instance_id)) continue;
+            if (prev.object_index == 229 || prev.object_index == 230) {
+                record_sleeping_gone(prev, now_ms);
+                continue;
+            }
             if (find_dropped(prev.instance_id)) continue;
             if (!near_marker(prev.x, prev.y, knockout_markers)) continue;
             dropped_.push_back({prev.instance_id, prev.object_index, prev.x, prev.y, now_ms});
         }
 
-        // 3) A fresh instance near a remembered drop is the revived victim.
+        // 3) A fresh instance near a remembered drop is the revived victim,
+        //    unless it simply woke up on a vanished sleeper's spot.
         for (const auto& cur : current) {
             if (find_id(last_, cur.instance_id)) continue;
-            for (auto it = dropped_.begin(); it != dropped_.end(); ++it) {
-                const float dx = cur.x - it->x;
-                const float dy = cur.y - it->y;
-                if (dx * dx + dy * dy > kLinkRadius * kLinkRadius) continue;
-                if (now_ms - it->dropped_ms > kReviveWindowMs) continue;
-                KnockdownRevive rv{};
-                rv.instance_id = cur.instance_id;
-                rv.object_index = cur.object_index;
-                rv.x = cur.x;
-                rv.y = cur.y;
-                rv.dropped_x = it->x;
-                rv.dropped_y = it->y;
-                rv.elapsed_ms = now_ms - it->dropped_ms;
-                if (!has_pending(rv.instance_id)) out.push_back(rv);
-                dropped_.erase(it);
-                break;
+            if (consume_sleeping_gone_match(cur)) continue;
+            size_t best = dropped_.size();
+            float best_d2 = kReviveLinkRadius * kReviveLinkRadius;
+            for (size_t i = 0; i < dropped_.size(); ++i) {
+                const auto& d = dropped_[i];
+                const uint32_t elapsed = now_ms - d.dropped_ms;
+                if (elapsed < kMinReviveDelayMs || elapsed > kReviveWindowMs) continue;
+                const float dx = cur.x - d.x;
+                const float dy = cur.y - d.y;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 > best_d2) continue;
+                if (best == dropped_.size() || d2 < best_d2) {
+                    best = i;
+                    best_d2 = d2;
+                }
             }
+            if (best == dropped_.size()) continue;
+            const Dropped d = dropped_[best];
+            dropped_.erase(dropped_.begin() + static_cast<std::ptrdiff_t>(best));
+            KnockdownRevive rv{};
+            rv.instance_id = cur.instance_id;
+            rv.object_index = cur.object_index;
+            rv.x = cur.x;
+            rv.y = cur.y;
+            rv.dropped_x = d.x;
+            rv.dropped_y = d.y;
+            rv.elapsed_ms = now_ms - d.dropped_ms;
+            if (!has_pending(rv.instance_id)) out.push_back(rv);
         }
 
         last_ = current;
@@ -144,6 +181,13 @@ private:
         uint32_t dropped_ms;
     };
 
+    struct SleepingGone {
+        int32_t instance_id;
+        float x;
+        float y;
+        uint32_t gone_ms;
+    };
+
     static bool find_id(const std::vector<KnockdownEnemy>& list, int32_t id) {
         for (const auto& e : list)
             if (e.instance_id == id) return true;
@@ -159,7 +203,25 @@ private:
         for (const auto& m : markers) {
             const float dx = m.x - x;
             const float dy = m.y - y;
-            if (dx * dx + dy * dy <= kLinkRadius * kLinkRadius) return true;
+            if (dx * dx + dy * dy <= kMarkerLinkRadius * kMarkerLinkRadius) return true;
+        }
+        return false;
+    }
+    void record_sleeping_gone(const KnockdownEnemy& prev, uint32_t now_ms) {
+        for (const auto& g : sleeping_gone_)
+            if (g.instance_id == prev.instance_id) return;
+        sleeping_gone_.push_back({prev.instance_id, prev.x, prev.y, now_ms});
+    }
+    // A fresh enemy at the vanished sleeper's spot is its wake-up. Consume the
+    // memory so a genuine revive at that spot much later is not blocked.
+    bool consume_sleeping_gone_match(const KnockdownEnemy& cur) {
+        for (auto it = sleeping_gone_.begin(); it != sleeping_gone_.end(); ++it) {
+            const float dx = cur.x - it->x;
+            const float dy = cur.y - it->y;
+            if (dx * dx + dy * dy <= kSleepingLinkRadius * kSleepingLinkRadius) {
+                sleeping_gone_.erase(it);
+                return true;
+            }
         }
         return false;
     }
@@ -184,10 +246,15 @@ private:
             if (now_ms - it->dropped_ms > kReviveWindowMs) it = dropped_.erase(it);
             else ++it;
         }
+        for (auto it = sleeping_gone_.begin(); it != sleeping_gone_.end();) {
+            if (now_ms - it->gone_ms > kReviveWindowMs) it = sleeping_gone_.erase(it);
+            else ++it;
+        }
     }
 
     std::vector<KnockdownEnemy> last_;
     std::vector<Dropped> dropped_;
+    std::vector<SleepingGone> sleeping_gone_;
     std::vector<KnockdownRevive> pending_;
 };
 
