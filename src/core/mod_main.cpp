@@ -460,8 +460,10 @@ void process_present_frame(IDirect3DDevice9* dev) {
                         for (const auto& he : snap_enemies)
                             if (he.instance_id == prev.instance_id) { host_alive = true; break; }
                         if (!host_alive) continue;
-                        const float ddx = prev.x - gsnap.local_player.x, ddy = prev.y - gsnap.local_player.y;
-                        if (ddx * ddx + ddy * ddy > 110.0f * 110.0f) continue;
+                        // Host-authoritative report: the enemy was in the fresh host
+                        // snapshot (host_alive) and vanished locally. No distance gate -
+                        // a long-range kill past 110 px otherwise never reaches the host,
+                        // stays alive in host snapshots and blocks the room-clear chain.
                         bool already = false;
                         for (const auto& pr : pending_reports)
                             if (pr.instance_id == prev.instance_id) { already = true; break; }
