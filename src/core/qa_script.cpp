@@ -633,6 +633,21 @@ void finishall_step() {
             std::snprintf(b, sizeof(b), "finishall space_noop round=%d pobj=%d pos=(%.1f,%.1f)",
                           g_fa_executed + 1, snap.local_player.object_index, snap.local_player.x, snap.local_player.y);
             qa_log(b);
+            // A roll left us off the marker; if an awake enemy is close,
+            // retreat to the safe point instead of retrying under fire.
+            bool enemyNear = false;
+            for (const auto& e : game::read_world_enemies()) {
+                if (e.object_index == 229 || e.object_index == 230) continue;
+                const float dx = e.x - snap.local_player.x, dy = e.y - snap.local_player.y;
+                if (dx * dx + dy * dy <= 70.0f * 70.0f) { enemyNear = true; break; }
+            }
+            if (enemyNear) {
+                const bool wok = game::warp_local_player(g_fa_sx, g_fa_sy);
+                char wb[160];
+                std::snprintf(wb, sizeof(wb), "finishall noop safe warp -> (%.1f,%.1f) ok=%d",
+                              g_fa_sx, g_fa_sy, wok ? 1 : 0);
+                qa_log(wb);
+            }
             g_fa_stage = 0;
             g_fa_timer = 10;
             return;
@@ -682,6 +697,13 @@ void finishall_step() {
             float tx = 0.0f, ty = 0.0f, best = g_fa_guard_radius * g_fa_guard_radius;
             for (const auto& e : enemies) {
                 if (e.object_index == 229 || e.object_index == 230) continue; // sleepers stay passive
+                if (e.object_index == 183) {
+                    // A rising body next to a knocked-down marker is not a new
+                    // aggressor: execute the marker first (s311 guard-hunt on
+                    // the reviving 183 lost the race and died).
+                    game::ActiveInstance mm{};
+                    if (game::find_nearest_active(80, -100, e.x, e.y, mm, 64.0f, 0)) continue;
+                }
                 const float dx = e.x - m.x, dy = e.y - m.y;
                 const float d2 = dx * dx + dy * dy;
                 const float px = e.x - snap.local_player.x, py = e.y - snap.local_player.y;
@@ -698,7 +720,12 @@ void finishall_step() {
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
-                g_hunt_beyond = true;
+                // Backstab (far side) works for melee 170/184, but for the
+                // fleeing crawler 186 it makes the player hop sides while the
+                // target ping-pongs between x~474 and x~491 until the player
+                // dies (s315). Chasing from the player's side corners it at
+                // the wall (s307: 5 warps, hit at dist 4.0).
+                g_hunt_beyond = (tobj != 186);
                 g_hunt_sub = true;
                 g_hunt_active = true;
                 g_fa_stage = 7;
@@ -742,7 +769,10 @@ void finishall_step() {
                       snap.local_player.x, snap.local_player.y);
         qa_log(b);
         ++g_fa_attempts;
-        g_fa_timer = 2;
+        // Let the warp settle before Space: pressing it 2 frames after the
+        // warp often rolls the player +21/+31 px off the marker (s304/s311),
+        // wasting an attempt while a downed enemy gets back up.
+        g_fa_timer = 6;
         g_fa_stage = 3;
         return;
     }
