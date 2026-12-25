@@ -97,6 +97,7 @@ float g_hunt_range = 18.0f, g_hunt_tol = 5.0f, g_hunt_standoff = 4.0f;
 int g_hunt_left = 0, g_hunt_total = 0, g_hunt_max_swings = 1, g_hunt_swings = 0;
 int g_hunt_settle_need = 9, g_hunt_settle_left = 0, g_hunt_cooldown = 0;
 int g_hunt_verify_left = 0, g_hunt_aim_settle = 0, g_hunt_warps = 0, g_hunt_aim_wait = 0;
+int g_hunt_cursor_snapped = 0; // frames left to trust warp_cursor over the lagging QA snapshot cursor
 int32_t g_hunt_swung_id = 0; // instance id of the target the last swing was aimed at
 int32_t g_hunt_lock_id = 0;  // wildcard hunts lock onto the first matching target until it leaves
 bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
@@ -483,7 +484,13 @@ void hunt_step() {
     const float cx = snap.cursor_found ? snap.cursor_x : snap.local_player.x + 64.0f;
     const float cy = snap.cursor_found ? snap.cursor_y : snap.local_player.y;
     bool on_target = false;
-    if (g_hunt_aim_settle > 0) {
+    if (g_hunt_cursor_snapped > 0) {
+        // warp_cursor() put the cursor exactly on the target; the QA snapshot
+        // cursor lags behind, so do not let servo_aim_once misread it (s322:
+        // 186 outran the stale on_target check for 12 frames and killed us).
+        --g_hunt_cursor_snapped;
+        on_target = true;
+    } else if (g_hunt_aim_settle > 0) {
         --g_hunt_aim_settle;
         on_target = (std::fabs(tgt.x - cx) <= g_hunt_tol && std::fabs(tgt.y - cy) <= g_hunt_tol);
     } else {
@@ -533,6 +540,7 @@ void hunt_step() {
         g_hunt_settle_left = settle;
         g_hunt_aim_settle = 0;
         g_hunt_aim_wait = 0;
+        g_hunt_cursor_snapped = (tgt.object_index == 186) ? 4 : 0;
         char b[256];
         std::snprintf(b, sizeof(b), "hunt warp=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f settle=%d ok=%d",
                       g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
@@ -541,6 +549,7 @@ void hunt_step() {
         return;
     }
     if (on_target && dist <= g_hunt_range && g_hunt_cooldown <= 0) {
+        g_hunt_cursor_snapped = 0;
         game::warp_cursor(tgt.x, tgt.y);
         ui::inject_raw_mouse_button(0, true);
         g_click_releases.push_back({0, 5, false, -1, -1});
@@ -733,6 +742,7 @@ void finishall_step() {
                 g_hunt_max_swings = (tobj == 186) ? 2 : 1;
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
+                g_hunt_cursor_snapped = 0;
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
                 // Backstab (far side) works for melee 170/184, but for the
@@ -1077,6 +1087,7 @@ void run_script_tick(int frame_counter) {
             g_hunt_aim_settle = 0;
             g_hunt_warps = 0;
             g_hunt_aim_wait = 0;
+            g_hunt_cursor_snapped = 0;
             g_hunt_swung_id = 0;
             g_hunt_lock_id = 0;
             g_hunt_beyond = false;
