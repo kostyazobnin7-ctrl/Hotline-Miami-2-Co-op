@@ -58,7 +58,8 @@ bool g_saw_265 = false;
 // disables client-side world writes. bit0=skip enemy x/y/angle apply,
 // bit1=skip enemy suppression, bit2=skip kill reports, bit3=skip door apply,
 // bit4=ignore RoomFlow (follow own natural exits), bit5=force RoomFlow overrides
-// even while the local player is active in a gameplay room.
+// even while the local player is active in a gameplay room,
+// bit6=host keeps KnockdownTracker revives alive (no deactivate; QA/gate test).
 std::atomic<uint32_t> g_client_sync_mask{0};
 uint32_t client_sync_mask() {
     static const bool init = [] {
@@ -359,10 +360,14 @@ void process_present_frame(IDirect3DDevice9* dev) {
             // Checked EVERY frame, not on the 10 Hz snapshot tick: in s326 the
             // revived 100781 (id 200935) appeared and killed the player 10 ms
             // before the next 100 ms tick could suppress it.
+            // QA sync mask bit6 (64): keep revives alive instead (deactivation
+            // is not a native death and does not open clear-gated rooms such
+            // as room 11 -> 12; p3/s329). The revive is still logged.
             if (kd_room != gsnap.room_id) {
                 kd_room = gsnap.room_id;
                 kd_tracker.reset();
             }
+            const bool kd_suppress = (client_sync_mask() & 64u) == 0;
             const auto enemies = game::read_world_enemies();
             std::vector<game::KnockdownEnemy> kd_current;
             kd_current.reserve(enemies.size());
@@ -374,6 +379,15 @@ void process_present_frame(IDirect3DDevice9* dev) {
             const auto revived = kd_tracker.observe(kd_current, kd_markers, now_ms);
             std::vector<int32_t> kd_suppressed;
             for (const auto& rv : revived) {
+                if (!kd_suppress) {
+                    kd_tracker.confirm_suppressed(rv.instance_id);
+                    char kb[224];
+                    std::snprintf(kb, sizeof(kb),
+                                  "Host kept revived enemy=%d obj=%d pos=(%.1f,%.1f) alive (syncmask bit6; dropped (%.1f,%.1f) %u ms ago)",
+                                  rv.instance_id, rv.object_index, rv.x, rv.y, rv.dropped_x, rv.dropped_y, rv.elapsed_ms);
+                    HM2_LOG_INFO("COMBAT", kb);
+                    continue;
+                }
                 if (game::deactivate_world_enemy(rv.instance_id, rv.object_index, rv.x, rv.y) != 1) continue;
                 kd_tracker.confirm_suppressed(rv.instance_id);
                 kd_suppressed.push_back(rv.instance_id);
