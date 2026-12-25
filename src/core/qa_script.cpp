@@ -721,7 +721,10 @@ void finishall_step() {
                 ++g_fa_guard_count;
                 g_hunt_obj = -1; g_hunt_par = -1; g_hunt_id = tid;
                 g_hunt_range = 18.0f; g_hunt_total = 200; g_hunt_max_swings = 1;
-                g_hunt_tol = 5.0f; g_hunt_standoff = 4.0f; g_hunt_settle_need = 9;
+                // Melee 170/183/184 kill from ~3-4 px: landing 4 px from a target
+                // that stands still lost the race in s318 (h783). Stand 10 px
+                // off; the crawler 186 flees, so keep 4 px there (s307/s317).
+                g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 10.0f; g_hunt_settle_need = 9;
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_swung_id = 0;
