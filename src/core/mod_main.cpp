@@ -351,38 +351,40 @@ void process_present_frame(IDirect3DDevice9* dev) {
             static game::KnockdownTracker kd_tracker;
             static int32_t kd_room = -1;
             static uint32_t last_enemy_send_ms = 0;
+            // Keep host knockdowns permanent for the whole team. A punch drops
+            // the enemy from this list and leaves an obj=80 (objKnockedOut)
+            // marker; ~7 s later the victim gets up as a fresh instance.
+            // Clients already suppressed their local copy when the enemy left
+            // the snapshot, so the revived instance is deactivated here.
+            // Checked EVERY frame, not on the 10 Hz snapshot tick: in s326 the
+            // revived 100781 (id 200935) appeared and killed the player 10 ms
+            // before the next 100 ms tick could suppress it.
+            if (kd_room != gsnap.room_id) {
+                kd_room = gsnap.room_id;
+                kd_tracker.reset();
+            }
+            const auto enemies = game::read_world_enemies();
+            std::vector<game::KnockdownEnemy> kd_current;
+            kd_current.reserve(enemies.size());
+            for (const auto& e : enemies)
+                kd_current.push_back({e.instance_id, e.object_index, e.x, e.y});
+            std::vector<game::KnockdownEnemy> kd_markers;
+            for (const auto& m : game::read_world_instances_by_object(80, -1))
+                kd_markers.push_back({m.instance_id, m.object_index, m.x, m.y});
+            const auto revived = kd_tracker.observe(kd_current, kd_markers, now_ms);
+            std::vector<int32_t> kd_suppressed;
+            for (const auto& rv : revived) {
+                if (game::deactivate_world_enemy(rv.instance_id, rv.object_index, rv.x, rv.y) != 1) continue;
+                kd_tracker.confirm_suppressed(rv.instance_id);
+                kd_suppressed.push_back(rv.instance_id);
+                char kb[224];
+                std::snprintf(kb, sizeof(kb),
+                              "Host suppressed revived enemy=%d obj=%d pos=(%.1f,%.1f) (knockdown kept permanent, dropped (%.1f,%.1f) %u ms ago)",
+                              rv.instance_id, rv.object_index, rv.x, rv.y, rv.dropped_x, rv.dropped_y, rv.elapsed_ms);
+                HM2_LOG_INFO("COMBAT", kb);
+            }
             if (last_enemy_send_ms == 0 || now_ms - last_enemy_send_ms >= 100) {
                 last_enemy_send_ms = now_ms;
-                const auto enemies = game::read_world_enemies();
-                // Keep host knockdowns permanent for the whole team. A punch
-                // drops the enemy from this list and leaves an obj=80
-                // (objKnockedOut) marker; ~7 s later the victim gets up as a
-                // fresh instance. Clients already suppressed their local copy
-                // when the enemy left the snapshot, so the revived instance is
-                // deactivated here before it is ever broadcast (s168-s209).
-                if (kd_room != gsnap.room_id) {
-                    kd_room = gsnap.room_id;
-                    kd_tracker.reset();
-                }
-                std::vector<game::KnockdownEnemy> kd_current;
-                kd_current.reserve(enemies.size());
-                for (const auto& e : enemies)
-                    kd_current.push_back({e.instance_id, e.object_index, e.x, e.y});
-                std::vector<game::KnockdownEnemy> kd_markers;
-                for (const auto& m : game::read_world_instances_by_object(80, -1))
-                    kd_markers.push_back({m.instance_id, m.object_index, m.x, m.y});
-                const auto revived = kd_tracker.observe(kd_current, kd_markers, now_ms);
-                std::vector<int32_t> kd_suppressed;
-                for (const auto& rv : revived) {
-                    if (game::deactivate_world_enemy(rv.instance_id, rv.object_index, rv.x, rv.y) != 1) continue;
-                    kd_tracker.confirm_suppressed(rv.instance_id);
-                    kd_suppressed.push_back(rv.instance_id);
-                    char kb[224];
-                    std::snprintf(kb, sizeof(kb),
-                                  "Host suppressed revived enemy=%d obj=%d pos=(%.1f,%.1f) (knockdown kept permanent, dropped (%.1f,%.1f) %u ms ago)",
-                                  rv.instance_id, rv.object_index, rv.x, rv.y, rv.dropped_x, rv.dropped_y, rv.elapsed_ms);
-                    HM2_LOG_INFO("COMBAT", kb);
-                }
                 net::EnemySyncPayload es{};
                 es.room_id = gsnap.room_id;
                 es.host_tick = static_cast<uint32_t>(frame_cnt);
