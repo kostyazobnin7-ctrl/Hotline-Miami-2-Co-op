@@ -60,10 +60,63 @@ std::function<void(const std::string&)> g_shot_cb;
 bool g_fight_active = false;
 int32_t g_fight_obj = -1, g_fight_par = -1, g_fight_id = 0;
 float g_fight_range = 30.0f;
+float g_fight_tol = 5.0f;
 int g_fight_left = 0, g_fight_total = 0, g_fight_cooldown = 0, g_fight_swings = 0;
 int g_fight_max_swings = 0; // 0 = unlimited; N = finish as soon as N swings were thrown
 int g_fight_settle = 0;
 bool g_fight_logged_aim = false;
+
+// waitstill state: wait until the nearest matching active instance stops
+// moving (position delta <= 0.2 px) for N consecutive frames (QA: knocked
+// body obj=80 slides after a punch; starting the Space finisher while it is
+// still sliding leaves the finisher stuck for minutes, s265-s277).
+bool g_still_active = false;
+int32_t g_still_obj = -1, g_still_par = -1, g_still_id = 0;
+int g_still_need = 8, g_still_left = 0, g_still_ok = 0, g_still_total = 0;
+float g_still_lastx = 0.0f, g_still_lasty = 0.0f;
+bool g_still_has = false;
+
+// finisher state: during the Space execution finisher the local player is
+// hidden (player_found=0, pobj=-1) and obj=189 par=1071 sits on the marker.
+// Each LMB tap on the actor advances its phase slot [47] 4->3->2->1->0; when
+// it reaches 0 the actor is removed and the player returns (usually alive,
+// corpse obj=51 on the marker). This macro stops clicking the frame the
+// player is back, then warps the player to a safe point (s293-s297).
+bool g_fin_active = false;
+float g_fin_sx = 0.0f, g_fin_sy = 0.0f;
+int g_fin_left = 0, g_fin_total = 0, g_fin_period = 20, g_fin_hold = 3;
+int g_fin_cd = 0, g_fin_clicks = 0;
+
+// hunt state: sticky melee strike. Same aim/click loop as fight, but instead of
+// walking it teleports the player to `standoff` px from the target whenever the
+// target drifts out of reach, and waits `settle` frames after every teleport
+// before clicking (clicks within ~5 frames of a warp were dropped, >=10 landed).
+bool g_hunt_active = false;
+int32_t g_hunt_obj = -1, g_hunt_par = -1, g_hunt_id = 0;
+float g_hunt_range = 18.0f, g_hunt_tol = 5.0f, g_hunt_standoff = 4.0f;
+int g_hunt_left = 0, g_hunt_total = 0, g_hunt_max_swings = 1, g_hunt_swings = 0;
+int g_hunt_settle_need = 9, g_hunt_settle_left = 0, g_hunt_cooldown = 0;
+int g_hunt_verify_left = 0, g_hunt_aim_settle = 0, g_hunt_warps = 0, g_hunt_aim_wait = 0;
+int32_t g_hunt_swung_id = 0; // instance id of the target the last swing was aimed at
+bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
+bool g_hunt_beyond = false;  // warp to the far side of the target (guard backstab)
+
+// finishall state: compound execution loop. Repeats: pick nearest knocked-down
+// marker (obj=80 par=-100), wait until it stops sliding, warp onto it, press
+// Space, tap LMB on the execution actor (obj=189 par=1071) until the player is
+// back, warp to a safe point, then check for another marker.
+bool g_fa_active = false;
+float g_fa_sx = 0.0f, g_fa_sy = 0.0f;
+int g_fa_rounds = 8, g_fa_pre_wait = 45, g_fa_max_frames = 900, g_fa_period = 20, g_fa_hold = 3;
+int g_fa_stage = 0, g_fa_timer = 0, g_fa_left = 0, g_fa_clicks = 0, g_fa_cd = 0;
+int g_fa_executed = 0, g_fa_attempts = 0, g_fa_still_ok = 0;
+int32_t g_fa_marker_id = 0;
+float g_fa_marker_x = 0.0f, g_fa_marker_y = 0.0f, g_fa_lastx = 0.0f, g_fa_lasty = 0.0f;
+// Guard: before executing a marker, any awake enemy within guard_radius of it
+// is knocked down first (an enemy standing next to the execution interrupts it
+// and kills the hidden player, s303). Sleepers 229/230 are ignored until woken.
+float g_fa_guard_radius = 100.0f;
+int g_fa_guard_count = 0;
 
 // aimto / aimenemy state: closed-loop servo of the in-game aim cursor (obj=38).
 // The game applies raw mouse deltas with 1-2 frames of latency, so we inject one
@@ -271,6 +324,434 @@ void aim_step() {
     }
 }
 
+void still_step() {
+    if (!g_still_active) return;
+    const auto& snap = get_latest_game_snapshot();
+    const float px = snap.local_player.found ? snap.local_player.x : snap.cursor_x;
+    const float py = snap.local_player.found ? snap.local_player.y : snap.cursor_y;
+    game::ActiveInstance tgt{};
+    if (!snap.valid || g_still_left <= 0 ||
+        !game::find_nearest_active(g_still_obj, g_still_par, px, py, tgt, 1.0e9f, g_still_id)) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "waitstill TIMEOUT obj=%d par=%d frames=%d ok=%d",
+                      g_still_obj, g_still_par, g_still_total - g_still_left, g_still_ok);
+        qa_log(b);
+        g_still_active = false;
+        return;
+    }
+    --g_still_left;
+    if (!g_still_has) {
+        g_still_has = true; g_still_ok = 0; g_still_lastx = tgt.x; g_still_lasty = tgt.y;
+    } else if (std::fabs(tgt.x - g_still_lastx) <= 0.2f && std::fabs(tgt.y - g_still_lasty) <= 0.2f) {
+        ++g_still_ok;
+    } else {
+        g_still_ok = 0; g_still_lastx = tgt.x; g_still_lasty = tgt.y;
+    }
+    if (g_still_ok >= g_still_need) {
+        char b[224];
+        std::snprintf(b, sizeof(b), "waitstill done tgt(obj=%d,par=%d,id=%d) pos=(%.2f,%.2f) frames=%d",
+                      tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y,
+                      g_still_total - g_still_left);
+        qa_log(b);
+        g_still_active = false;
+        return;
+    }
+}
+
+void finisher_step() {
+    if (!g_fin_active) return;
+    const auto& snap = get_latest_game_snapshot();
+    if (snap.valid && snap.local_player.found) {
+        const int used = g_fin_total - g_fin_left;
+        const int pobj = snap.local_player.object_index;
+        char b[256];
+        std::snprintf(b, sizeof(b), "finisher done frames=%d clicks=%d pobj=%d pos=(%.1f,%.1f)",
+                      used, g_fin_clicks, pobj, snap.local_player.x, snap.local_player.y);
+        qa_log(b);
+        if (pobj != game::OBJ_PLAYER_DEAD) {
+            const bool ok = game::warp_local_player(g_fin_sx, g_fin_sy);
+            std::snprintf(b, sizeof(b), "finisher safe warp -> (%.1f,%.1f) ok=%d", g_fin_sx, g_fin_sy, ok ? 1 : 0);
+            qa_log(b);
+        }
+        g_fin_active = false;
+        ++g_pc;
+        return;
+    }
+    if (g_fin_left <= 0) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "finisher TIMEOUT frames=%d clicks=%d pobj=%d",
+                      g_fin_total, g_fin_clicks, snap.local_player.object_index);
+        qa_log(b);
+        g_fin_active = false;
+        ++g_pc;
+        return;
+    }
+    --g_fin_left;
+    if (g_fin_cd > 0) { --g_fin_cd; return; }
+    game::ActiveInstance actor{};
+    const float fx = snap.cursor_found ? snap.cursor_x : 0.0f;
+    const float fy = snap.cursor_found ? snap.cursor_y : 0.0f;
+    const bool found = game::find_nearest_active(189, 1071, fx, fy, actor, 1.0e9f, 0);
+    if (found) game::warp_cursor(actor.x, actor.y);
+    ui::inject_raw_mouse_button(0, true);
+    g_click_releases.push_back({0, g_fin_hold < 1 ? 1 : g_fin_hold, false, -1, -1});
+    ++g_fin_clicks;
+    g_fin_cd = g_fin_period > 0 ? g_fin_period : 1;
+    char b[224];
+    std::snprintf(b, sizeof(b), "finisher click=%d frame=%d actor=%d pos=(%.1f,%.1f) cur=(%.1f,%.1f)",
+                  g_fin_clicks, g_fin_total - g_fin_left, found ? 1 : 0,
+                  found ? actor.x : 0.0f, found ? actor.y : 0.0f,
+                  snap.cursor_x, snap.cursor_y);
+    qa_log(b);
+}
+
+void hunt_step() {
+    if (!g_hunt_active) return;
+    auto end_hunt = [&]() {
+        g_hunt_active = false;
+        if (g_hunt_sub) {
+            g_hunt_sub = false;
+            g_fa_stage = 0;
+            g_fa_timer = 6;
+        } else {
+            ++g_pc;
+        }
+    };
+    const auto& snap = get_latest_game_snapshot();
+    const int elapsed = g_hunt_total - g_hunt_left;
+    if (!snap.valid || !snap.local_player.found) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "hunt end player_absent swings=%d frames=%d", g_hunt_swings, elapsed);
+        qa_log(b);
+        end_hunt();
+        return;
+    }
+    if (snap.local_player.object_index == game::OBJ_PLAYER_DEAD) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "hunt end player_dead swings=%d frames=%d pos=(%.1f,%.1f)",
+                      g_hunt_swings, elapsed, snap.local_player.x, snap.local_player.y);
+        qa_log(b);
+        end_hunt();
+        return;
+    }
+    if (g_hunt_left <= 0) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "hunt TIMEOUT swings=%d warps=%d frames=%d", g_hunt_swings, g_hunt_warps, elapsed);
+        qa_log(b);
+        end_hunt();
+        return;
+    }
+    --g_hunt_left;
+    if (g_hunt_cooldown > 0) --g_hunt_cooldown;
+    game::ActiveInstance tgt{};
+    if (!game::find_nearest_active(g_hunt_obj, g_hunt_par, snap.local_player.x, snap.local_player.y, tgt,
+                                   1.0e9f, g_hunt_id)) {
+        char b[224];
+        std::snprintf(b, sizeof(b), "hunt done hit=%d swings=%d warps=%d frames_used=%d",
+                      (g_hunt_swings > 0 || g_hunt_verify_left > 0) ? 1 : 0, g_hunt_swings, g_hunt_warps, elapsed);
+        qa_log(b);
+        end_hunt();
+        return;
+    }
+    if (g_hunt_verify_left > 0) {
+        // A swing was thrown; verify THE swung target (not just "any target
+        // matching the wildcard filter") left the active list.
+        game::ActiveInstance v{};
+        if (!game::find_nearest_active(g_hunt_obj, g_hunt_par, snap.local_player.x, snap.local_player.y, v,
+                                       1.0e9f, g_hunt_swung_id)) {
+            char b[224];
+            std::snprintf(b, sizeof(b), "hunt hit=1 swings=%d swung_id=%d warps=%d frames_used=%d",
+                          g_hunt_swings, g_hunt_swung_id, g_hunt_warps, elapsed);
+            qa_log(b);
+            end_hunt();
+            return;
+        }
+        --g_hunt_verify_left;
+        if (g_hunt_verify_left <= 0) {
+            char b[224];
+            std::snprintf(b, sizeof(b), "hunt miss swings=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f)",
+                          g_hunt_swings, v.object_index, v.parent_index, v.instance_id, v.x, v.y);
+            qa_log(b);
+            end_hunt();
+            return;
+        }
+        return;
+    }
+    const float cx = snap.cursor_found ? snap.cursor_x : snap.local_player.x + 64.0f;
+    const float cy = snap.cursor_found ? snap.cursor_y : snap.local_player.y;
+    bool on_target = false;
+    if (g_hunt_aim_settle > 0) {
+        --g_hunt_aim_settle;
+        on_target = (std::fabs(tgt.x - cx) <= g_hunt_tol && std::fabs(tgt.y - cy) <= g_hunt_tol);
+    } else {
+        float err = 0.0f;
+        on_target = servo_aim_once(snap, tgt.x, tgt.y, g_hunt_tol, err);
+        if (!on_target) g_hunt_aim_settle = 1;
+    }
+    const float ddx = tgt.x - snap.local_player.x;
+    const float ddy = tgt.y - snap.local_player.y;
+    const float dist = std::sqrt(ddx * ddx + ddy * ddy);
+    if (g_hunt_settle_left > 0) {
+        --g_hunt_settle_left;
+        if (elapsed == 1 || elapsed % 8 == 0) {
+            char tb[224];
+            std::snprintf(tb, sizeof(tb), "hunt tick=%d tgt(id=%d) pos=(%.1f,%.1f) dist=%.1f ppos=(%.1f,%.1f) settle=%d on=%d",
+                          elapsed, tgt.instance_id, tgt.x, tgt.y, dist, snap.local_player.x, snap.local_player.y,
+                          g_hunt_settle_left, on_target ? 1 : 0);
+            qa_log(tb);
+        }
+        return;
+    }
+    if (dist > g_hunt_range * 0.85f) {
+        // Pre-aim before committing to the teleport: the click fires right after
+        // the settle window, so the cursor must already sit on the target (a dog
+        // kills the player about 16 frames after a close warp, s303).
+        if (!on_target && g_hunt_aim_wait < 45) {
+            ++g_hunt_aim_wait;
+            return;
+        }
+        float ux = g_hunt_beyond ? (tgt.x - snap.local_player.x) : (snap.local_player.x - tgt.x);
+        float uy = g_hunt_beyond ? (tgt.y - snap.local_player.y) : (snap.local_player.y - tgt.y);
+        const float ul = std::sqrt(ux * ux + uy * uy);
+        if (ul < 0.5f) { ux = -1.0f; uy = 0.0f; } else { ux /= ul; uy /= ul; }
+        const float nx = tgt.x + ux * g_hunt_standoff;
+        const float ny = tgt.y + uy * g_hunt_standoff;
+        const bool ok = game::warp_local_player(nx, ny);
+        ++g_hunt_warps;
+        g_hunt_settle_left = g_hunt_settle_need;
+        g_hunt_aim_settle = 0;
+        g_hunt_aim_wait = 0;
+        char b[256];
+        std::snprintf(b, sizeof(b), "hunt warp=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f settle=%d ok=%d",
+                      g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
+                      g_hunt_settle_need, ok ? 1 : 0);
+        qa_log(b);
+        return;
+    }
+    if (on_target && dist <= g_hunt_range && g_hunt_cooldown <= 0) {
+        ui::inject_raw_mouse_button(0, true);
+        g_click_releases.push_back({0, 5, false, -1, -1});
+        g_hunt_cooldown = 16;
+        ++g_hunt_swings;
+        g_hunt_swung_id = tgt.instance_id;
+        char b[256];
+        std::snprintf(b, sizeof(b), "hunt swing=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f) ppos=(%.1f,%.1f)",
+                      g_hunt_swings, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, dist, cx, cy,
+                      snap.local_player.x, snap.local_player.y);
+        qa_log(b);
+        if (g_hunt_max_swings > 0 && g_hunt_swings >= g_hunt_max_swings) g_hunt_verify_left = 20;
+    }
+    if (elapsed == 1 || elapsed % 8 == 0) {
+        char tb[256];
+        std::snprintf(tb, sizeof(tb), "hunt tick=%d tgt(id=%d) pos=(%.1f,%.1f) dist=%.1f ppos=(%.1f,%.1f) cur=(%.1f,%.1f) on=%d sw=%d",
+                      elapsed, tgt.instance_id, tgt.x, tgt.y, dist, snap.local_player.x, snap.local_player.y, cx, cy,
+                      on_target ? 1 : 0, g_hunt_swings);
+        qa_log(tb);
+    }
+}
+
+void finishall_step() {
+    if (!g_fa_active) return;
+    const auto& snap = get_latest_game_snapshot();
+    auto finish = [&](const char* why) {
+        char b[192];
+        std::snprintf(b, sizeof(b), "finishall done reason=%s executed=%d attempts=%d", why, g_fa_executed, g_fa_attempts);
+        qa_log(b);
+        g_fa_active = false;
+        ++g_pc;
+    };
+    auto after_exec = [&](int pobj, const char* how) {
+        char b[224];
+        std::snprintf(b, sizeof(b), "finishall exec round=%d frames=%d clicks=%d pobj=%d how=%s",
+                      g_fa_executed + 1, g_fa_max_frames - g_fa_left, g_fa_clicks, pobj, how);
+        qa_log(b);
+        if (pobj == game::OBJ_PLAYER_DEAD) { finish("player_dead"); return; }
+        const bool ok = game::warp_local_player(g_fa_sx, g_fa_sy);
+        char wb[160];
+        std::snprintf(wb, sizeof(wb), "finishall safe warp -> (%.1f,%.1f) ok=%d", g_fa_sx, g_fa_sy, ok ? 1 : 0);
+        qa_log(wb);
+        ++g_fa_executed;
+        if (g_fa_executed >= g_fa_rounds) { finish("rounds"); return; }
+        g_fa_stage = 0;
+        g_fa_timer = 10;
+    };
+    if (g_fa_stage == 5) {
+        // EXEC: player hidden while the Space actor plays; tap LMB on the actor.
+        if (!snap.valid) return;
+        if (snap.local_player.found) {
+            after_exec(snap.local_player.object_index, "clicks");
+            return;
+        }
+        if (g_fa_left <= 0) {
+            char b[192];
+            std::snprintf(b, sizeof(b), "finishall TIMEOUT frames=%d clicks=%d executed=%d", g_fa_max_frames, g_fa_clicks, g_fa_executed);
+            qa_log(b);
+            g_fa_active = false;
+            ++g_pc;
+            return;
+        }
+        --g_fa_left;
+        if (g_fa_cd > 0) { --g_fa_cd; return; }
+        game::ActiveInstance actor{};
+        const float fx = snap.cursor_found ? snap.cursor_x : 0.0f;
+        const float fy = snap.cursor_found ? snap.cursor_y : 0.0f;
+        const bool foundActor = game::find_nearest_active(189, 1071, fx, fy, actor, 1.0e9f, 0);
+        if (foundActor) game::warp_cursor(actor.x, actor.y);
+        ui::inject_raw_mouse_button(0, true);
+        g_click_releases.push_back({0, g_fa_hold < 1 ? 1 : g_fa_hold, false, -1, -1});
+        ++g_fa_clicks;
+        g_fa_cd = g_fa_period > 0 ? g_fa_period : 1;
+        char b[256];
+        std::snprintf(b, sizeof(b), "finishall click=%d round=%d frame=%d actor=%d pos=(%.1f,%.1f) cur=(%.1f,%.1f)",
+                      g_fa_clicks, g_fa_executed + 1, g_fa_max_frames - g_fa_left, foundActor ? 1 : 0,
+                      foundActor ? actor.x : 0.0f, foundActor ? actor.y : 0.0f, snap.cursor_x, snap.cursor_y);
+        qa_log(b);
+        return;
+    }
+    if (g_fa_stage == 4) {
+        // EXEC_WAIT: after Space the player either goes hidden (execution runs)
+        // or stays put (no target / marker already gone). Do not require the
+        // player here: found=0 is the normal execution state.
+        if (g_fa_timer > 0) { --g_fa_timer; return; }
+        if (!snap.valid) return;
+        if (!snap.local_player.found) {
+            g_fa_left = g_fa_max_frames > 0 ? g_fa_max_frames : 900;
+            g_fa_clicks = 0;
+            g_fa_cd = 0;
+            g_fa_stage = 5;
+            return;
+        }
+        // Player still present: either Space did nothing (marker still there) or
+        // the execution already finished during the short wait (marker gone).
+        game::ActiveInstance m{};
+        const bool markerThere = game::find_nearest_active(80, -100, g_fa_marker_x, g_fa_marker_y, m, 64.0f, g_fa_marker_id);
+        if (markerThere) {
+            char b[192];
+            std::snprintf(b, sizeof(b), "finishall space_noop round=%d pobj=%d pos=(%.1f,%.1f)",
+                          g_fa_executed + 1, snap.local_player.object_index, snap.local_player.x, snap.local_player.y);
+            qa_log(b);
+            g_fa_stage = 0;
+            g_fa_timer = 10;
+            return;
+        }
+        after_exec(snap.local_player.object_index, "fast");
+        return;
+    }
+    if (g_fa_stage == 0) {
+        // PRE: let the knocked-down marker appear / finish sliding.
+        if (g_fa_timer > 0) { --g_fa_timer; return; }
+        g_fa_stage = 1;
+        return;
+    }
+    if (!snap.valid || !snap.local_player.found) return;
+    if (snap.local_player.object_index == game::OBJ_PLAYER_DEAD) { finish("player_dead"); return; }
+    if (g_fa_stage == 1) {
+        // CHECK: pick the nearest knocked-down marker.
+        game::ActiveInstance m{};
+        if (!game::find_nearest_active(80, -100, snap.local_player.x, snap.local_player.y, m, 1.0e9f, 0)) {
+            finish("no_markers");
+            return;
+        }
+        if (g_fa_attempts >= g_fa_max_frames / 100 + g_fa_rounds * 3) { finish("attempt_limit"); return; }
+        // Guard: awake enemies near the marker walk in and interrupt the
+        // execution (killing the hidden player, s303). Knock the nearest one down.
+        if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12) {
+            const auto enemies = game::read_world_enemies();
+            int32_t tid = 0, tobj = 0;
+            float tx = 0.0f, ty = 0.0f, best = g_fa_guard_radius * g_fa_guard_radius;
+            for (const auto& e : enemies) {
+                if (e.object_index == 229 || e.object_index == 230) continue; // sleepers stay passive
+                const float dx = e.x - m.x, dy = e.y - m.y;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 < best) { best = d2; tid = e.instance_id; tobj = e.object_index; tx = e.x; ty = e.y; }
+            }
+            if (tid != 0) {
+                ++g_fa_guard_count;
+                g_hunt_obj = -1; g_hunt_par = -1; g_hunt_id = tid;
+                g_hunt_range = 18.0f; g_hunt_total = 200; g_hunt_max_swings = 1;
+                g_hunt_tol = 5.0f; g_hunt_standoff = 4.0f; g_hunt_settle_need = 9;
+                g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
+                g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
+                g_hunt_swung_id = 0;
+                g_hunt_beyond = true;
+                g_hunt_sub = true;
+                g_hunt_active = true;
+                g_fa_stage = 7;
+                char b[224];
+                std::snprintf(b, sizeof(b), "finishall guard=%d round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) marker=(%.1f,%.1f) dist=%.1f",
+                              g_fa_guard_count, g_fa_executed + 1, tobj, tid, tx, ty, m.x, m.y, std::sqrt(best));
+                qa_log(b);
+                return;
+            }
+        }
+        g_fa_marker_id = m.instance_id;
+        g_fa_marker_x = m.x; g_fa_marker_y = m.y;
+        g_fa_lastx = m.x; g_fa_lasty = m.y;
+        g_fa_still_ok = 0;
+        g_fa_timer = 120;
+        g_fa_stage = 2;
+        return;
+    }
+    if (g_fa_stage == 2) {
+        // STILL: wait for the chosen marker to stop sliding (starting Space on a
+        // sliding body stalls the execution for minutes, s265-s277).
+        game::ActiveInstance m{};
+        if (!game::find_nearest_active(80, -100, snap.local_player.x, snap.local_player.y, m, 1.0e9f, g_fa_marker_id)) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "finishall marker gone id=%d", g_fa_marker_id);
+            qa_log(b);
+            ++g_fa_attempts;
+            g_fa_stage = 0;
+            g_fa_timer = 8;
+            return;
+        }
+        --g_fa_timer;
+        if (std::fabs(m.x - g_fa_lastx) <= 0.2f && std::fabs(m.y - g_fa_lasty) <= 0.2f) ++g_fa_still_ok;
+        else { g_fa_still_ok = 0; g_fa_lastx = m.x; g_fa_lasty = m.y; }
+        if (g_fa_still_ok < 4 && g_fa_timer > 0) return;
+        // Warp onto the marker (the game only lets us finish when standing on it).
+        const bool ok = game::warp_local_player(m.x, m.y);
+        char b[224];
+        std::snprintf(b, sizeof(b), "finishall round=%d marker=(id=%d,%.2f,%.2f) still=%d warp_ok=%d player=(%.1f,%.1f)",
+                      g_fa_executed + 1, m.instance_id, m.x, m.y, g_fa_still_ok, ok ? 1 : 0,
+                      snap.local_player.x, snap.local_player.y);
+        qa_log(b);
+        ++g_fa_attempts;
+        g_fa_timer = 2;
+        g_fa_stage = 3;
+        return;
+    }
+    if (g_fa_stage == 3) {
+        if (g_fa_timer > 0) { --g_fa_timer; return; }
+        ui::inject_raw_key(VK_SPACE, true);
+        g_key_releases.push_back({VK_SPACE, 3});
+        char b[192];
+        std::snprintf(b, sizeof(b), "finishall space round=%d marker_id=%d player=(%.1f,%.1f)",
+                      g_fa_executed + 1, g_fa_marker_id, snap.local_player.x, snap.local_player.y);
+        qa_log(b);
+        g_fa_timer = 8;
+        g_fa_stage = 4;
+        return;
+    }
+    if (g_fa_stage == 4) {
+        if (g_fa_timer > 0) { --g_fa_timer; return; }
+        if (snap.local_player.found) {
+            char b[192];
+            std::snprintf(b, sizeof(b), "finishall space_noop round=%d pobj=%d pos=(%.1f,%.1f)",
+                          g_fa_executed + 1, snap.local_player.object_index, snap.local_player.x, snap.local_player.y);
+            qa_log(b);
+            g_fa_stage = 0;
+            g_fa_timer = 10;
+            return;
+        }
+        g_fa_left = g_fa_max_frames > 0 ? g_fa_max_frames : 900;
+        g_fa_clicks = 0;
+        g_fa_cd = 0;
+        g_fa_stage = 5;
+        return;
+    }
+}
+
 void fight_step() {
     if (!g_fight_active) return;
     const auto& snap = get_latest_game_snapshot();
@@ -303,10 +784,10 @@ void fight_step() {
     bool on_target = false;
     if (g_fight_settle > 0) {
         --g_fight_settle;
-        on_target = (std::fabs(tgt.x - cx) <= 6.0f && std::fabs(tgt.y - cy) <= 6.0f);
+        on_target = (std::fabs(tgt.x - cx) <= g_fight_tol && std::fabs(tgt.y - cy) <= g_fight_tol);
     } else {
         float err = 0.0f;
-        on_target = servo_aim_once(snap, tgt.x, tgt.y, 5.0f, err);
+        on_target = servo_aim_once(snap, tgt.x, tgt.y, g_fight_tol, err);
         if (!on_target) g_fight_settle = 1;
     }
     const float ddx = tgt.x - snap.local_player.x;
@@ -391,6 +872,10 @@ void run_script_tick(int frame_counter) {
         if (g_wait_frames > 0) return;
     }
     if (g_walk_active) { walk_step(); return; }
+    if (g_still_active) { still_step(); return; }
+    if (g_fin_active) { finisher_step(); return; }
+    if (g_hunt_active) { hunt_step(); return; }
+    if (g_fa_active) { finishall_step(); return; }
     if (g_aim_active) { aim_step(); return; }
     if (g_fight_active) { fight_step(); return; }
 
@@ -437,10 +922,138 @@ void run_script_tick(int frame_counter) {
         } else if (op == "waitplayer") {
             const int maxf = ins.args.empty() ? 3600 : std::atoi(ins.args[0].c_str());
             if (snap.valid && snap.local_player.found) {
+                if (g_timer >= 0) {
+                    char b[96];
+                    std::snprintf(b, sizeof(b), "waitplayer ok frames=%d pobj=%d",
+                                  maxf - g_timer, snap.local_player.object_index);
+                    qa_log(b);
+                }
                 g_timer = -1; ++g_pc; continue;
             }
             if (g_timer < 0) g_timer = maxf;
             if (--g_timer <= 0) { qa_log("waitplayer TIMEOUT"); g_timer = -1; ++g_pc; continue; }
+            return;
+        } else if (op == "waitalive") {
+            // Wait until the local player exists and is not the dead obj=85
+            // (pobj=-1 during the Space finisher, pobj=85 after death).
+            const int maxf = ins.args.empty() ? 3600 : std::atoi(ins.args[0].c_str());
+            const bool alive = snap.valid && snap.local_player.found &&
+                               snap.local_player.object_index != game::OBJ_PLAYER_DEAD;
+            if (alive) {
+                if (g_timer >= 0) {
+                    char b[112];
+                    std::snprintf(b, sizeof(b), "waitalive ok frames=%d pobj=%d",
+                                  maxf - g_timer, snap.local_player.object_index);
+                    qa_log(b);
+                }
+                g_timer = -1; ++g_pc; continue;
+            }
+            if (g_timer < 0) g_timer = maxf;
+            if (--g_timer <= 0) {
+                char b[128];
+                std::snprintf(b, sizeof(b), "waitalive TIMEOUT pobj=%d", snap.local_player.object_index);
+                qa_log(b);
+                g_timer = -1; ++g_pc; continue;
+            }
+            return;
+        } else if (op == "waitstill") {
+            g_still_obj = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            g_still_par = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
+            g_still_need = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 8;
+            g_still_total = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 240;
+            g_still_id = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 0;
+            if (g_still_need < 1) g_still_need = 1;
+            g_still_left = g_still_total > 0 ? g_still_total : 240;
+            g_still_ok = 0;
+            g_still_has = false;
+            g_still_active = true;
+            ++g_pc;
+            return;
+        } else if (op == "finisher") {
+            // finisher <safe_x> <safe_y> [max_frames=900] [period=20] [hold=3]
+            g_fin_sx = ins.args.size() > 0 ? static_cast<float>(std::atof(ins.args[0].c_str())) : 0.0f;
+            g_fin_sy = ins.args.size() > 1 ? static_cast<float>(std::atof(ins.args[1].c_str())) : 0.0f;
+            g_fin_total = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 900;
+            g_fin_period = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 20;
+            g_fin_hold = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 3;
+            if (g_fin_total < 1) g_fin_total = 900;
+            if (g_fin_period < 1) g_fin_period = 20;
+            g_fin_left = g_fin_total;
+            g_fin_cd = 0;
+            g_fin_clicks = 0;
+            g_fin_active = true;
+            qa_log("finisher start");
+            ++g_pc;
+            return;
+        } else if (op == "hunt") {
+            // hunt <obj> <par> <id> <range> <frames> <max_swings> [tol=5] [standoff=4] [settle=9]
+            g_hunt_obj = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : -1;
+            g_hunt_par = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : -1;
+            g_hunt_id = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 0;
+            g_hunt_range = ins.args.size() > 3 ? static_cast<float>(std::atof(ins.args[3].c_str())) : 18.0f;
+            g_hunt_total = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 180;
+            g_hunt_max_swings = ins.args.size() > 5 ? std::atoi(ins.args[5].c_str()) : 1;
+            g_hunt_tol = ins.args.size() > 6 ? static_cast<float>(std::atof(ins.args[6].c_str())) : 5.0f;
+            g_hunt_standoff = ins.args.size() > 7 ? static_cast<float>(std::atof(ins.args[7].c_str())) : 4.0f;
+            g_hunt_settle_need = ins.args.size() > 8 ? std::atoi(ins.args[8].c_str()) : 9;
+            if (g_hunt_total < 1) g_hunt_total = 180;
+            if (g_hunt_tol < 0.5f) g_hunt_tol = 0.5f;
+            if (g_hunt_settle_need < 0) g_hunt_settle_need = 0;
+            g_hunt_left = g_hunt_total;
+            g_hunt_swings = 0;
+            g_hunt_settle_left = 0;
+            g_hunt_cooldown = 0;
+            g_hunt_verify_left = 0;
+            g_hunt_aim_settle = 0;
+            g_hunt_warps = 0;
+            g_hunt_aim_wait = 0;
+            g_hunt_swung_id = 0;
+            g_hunt_beyond = false;
+            g_hunt_sub = false;
+            g_hunt_active = true;
+            {
+                char b[256];
+                std::snprintf(b, sizeof(b), "hunt start obj=%d par=%d id=%d range=%.1f frames=%d max_swings=%d tol=%.1f standoff=%.1f settle=%d",
+                              g_hunt_obj, g_hunt_par, g_hunt_id, g_hunt_range, g_hunt_total, g_hunt_max_swings,
+                              g_hunt_tol, g_hunt_standoff, g_hunt_settle_need);
+                qa_log(b);
+            }
+            ++g_pc;
+            return;
+        } else if (op == "finishall") {
+            // finishall <safe_x> <safe_y> [rounds=8] [pre_wait=45] [max_frames=900] [period=20] [hold=3]
+            g_fa_sx = ins.args.size() > 0 ? static_cast<float>(std::atof(ins.args[0].c_str())) : 0.0f;
+            g_fa_sy = ins.args.size() > 1 ? static_cast<float>(std::atof(ins.args[1].c_str())) : 0.0f;
+            g_fa_rounds = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 8;
+            g_fa_pre_wait = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 45;
+            g_fa_max_frames = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 900;
+            g_fa_period = ins.args.size() > 5 ? std::atoi(ins.args[5].c_str()) : 20;
+            g_fa_hold = ins.args.size() > 6 ? std::atoi(ins.args[6].c_str()) : 3;
+            g_fa_guard_radius = ins.args.size() > 7 ? static_cast<float>(std::atof(ins.args[7].c_str())) : 100.0f;
+            if (g_fa_rounds < 1) g_fa_rounds = 1;
+            if (g_fa_pre_wait < 0) g_fa_pre_wait = 0;
+            if (g_fa_max_frames < 30) g_fa_max_frames = 900;
+            if (g_fa_period < 1) g_fa_period = 20;
+            if (g_fa_hold < 1) g_fa_hold = 3;
+            if (g_fa_guard_radius < 0.0f) g_fa_guard_radius = 0.0f;
+            g_fa_stage = 0;
+            g_fa_timer = g_fa_pre_wait;
+            g_fa_left = g_fa_max_frames;
+            g_fa_clicks = 0;
+            g_fa_cd = 0;
+            g_fa_executed = 0;
+            g_fa_attempts = 0;
+            g_fa_still_ok = 0;
+            g_fa_marker_id = 0;
+            g_fa_guard_count = 0;
+            g_fa_active = true;
+            {
+                char b[256];
+                std::snprintf(b, sizeof(b), "finishall start safe=(%.1f,%.1f) rounds=%d pre_wait=%d max_frames=%d period=%d hold=%d guard=%.1f",
+                              g_fa_sx, g_fa_sy, g_fa_rounds, g_fa_pre_wait, g_fa_max_frames, g_fa_period, g_fa_hold, g_fa_guard_radius);
+                qa_log(b);
+            }
+            ++g_pc;
             return;
         } else if (op == "waitconnect") {
             const int maxf = ins.args.empty() ? 1200 : std::atoi(ins.args[0].c_str());
@@ -746,14 +1359,16 @@ void run_script_tick(int frame_counter) {
             g_fight_total = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 240;
             g_fight_max_swings = ins.args.size() > 4 ? std::atoi(ins.args[4].c_str()) : 0;
             g_fight_id = ins.args.size() > 5 ? std::atoi(ins.args[5].c_str()) : 0;
+            g_fight_tol = ins.args.size() > 6 ? static_cast<float>(std::atof(ins.args[6].c_str())) : 5.0f;
+            if (g_fight_tol < 0.5f) g_fight_tol = 0.5f;
             g_fight_left = g_fight_total;
             g_fight_cooldown = 0;
             g_fight_swings = 0;
             g_fight_settle = 0;
             g_fight_active = true;
             char b[160];
-            std::snprintf(b, sizeof(b), "fight start obj=%d par=%d range=%.1f frames=%d max_swings=%d id=%d",
-                          g_fight_obj, g_fight_par, g_fight_range, g_fight_total, g_fight_max_swings, g_fight_id);
+            std::snprintf(b, sizeof(b), "fight start obj=%d par=%d range=%.1f tol=%.1f frames=%d max_swings=%d id=%d",
+                          g_fight_obj, g_fight_par, g_fight_range, g_fight_tol, g_fight_total, g_fight_max_swings, g_fight_id);
             qa_log(b);
             return;
         } else if (op == "forcefocus") {
@@ -924,6 +1539,13 @@ void qa_set_script_path(const std::string& path) {
     g_walk_active = false;
     g_walk_left = 0;
     g_walk_held = 0;
+    g_still_active = false;
+    g_still_has = false;
+    g_still_ok = 0;
+    g_fin_active = false;
+    g_fin_left = 0;
+    g_fin_cd = 0;
+    g_fin_clicks = 0;
     g_fight_active = false;
     g_fight_settle = 0;
     g_aim_active = false;
