@@ -715,7 +715,14 @@ void finishall_step() {
             int32_t tid = 0, tobj = 0;
             float tx = 0.0f, ty = 0.0f, best = g_fa_guard_radius * g_fa_guard_radius;
             for (const auto& e : enemies) {
-                if (e.object_index == 229 || e.object_index == 230) continue; // sleepers stay passive
+                if (e.object_index == 229 || e.object_index == 230) {
+                    // Sleepers stay passive unless they lie next to the
+                    // execution point: warping onto a marker ~29 px from a
+                    // sleeping 230 wakes it and it interrupts the execution
+                    // (s326 f_s1b: frames=10 pobj=85).
+                    const float sx = e.x - m.x, sy = e.y - m.y;
+                    if (sx * sx + sy * sy > 64.0f * 64.0f) continue;
+                }
                 if (e.object_index == 183) {
                     // A rising body next to a knocked-down marker is not a new
                     // aggressor: execute the marker first (s311 guard-hunt on
@@ -810,7 +817,10 @@ void finishall_step() {
         // Space and go back to CHECK so the guard knocks it down first.
         if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12) {
             for (const auto& e : game::read_world_enemies()) {
-                if (e.object_index == 229 || e.object_index == 230) continue;
+                if (e.object_index == 229 || e.object_index == 230) {
+                    const float sx = e.x - g_fa_marker_x, sy = e.y - g_fa_marker_y;
+                    if (sx * sx + sy * sy > 64.0f * 64.0f) continue;
+                }
                 if (e.object_index == 183) {
                     game::ActiveInstance mm{};
                     if (game::find_nearest_active(80, -100, e.x, e.y, mm, 64.0f, 0)) continue;
