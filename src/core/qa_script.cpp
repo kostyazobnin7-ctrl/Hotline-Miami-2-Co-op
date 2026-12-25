@@ -815,6 +815,9 @@ void finishall_step() {
         // interrupt the execution (s325: 100784 was 100-105 px at CHECK, ran
         // to the marker in 0.8 s, frames=27 pobj=85). Re-check right before
         // Space and go back to CHECK so the guard knocks it down first.
+        // Use the same radius as CHECK: a fixed 120 px with guard_radius=110
+        // (s330) would bounce a threat at 110-120 px between CHECK and here
+        // forever (CHECK only takes <= guard_radius, guard_count never grows).
         if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12) {
             for (const auto& e : game::read_world_enemies()) {
                 if (e.object_index == 229 || e.object_index == 230) {
@@ -826,7 +829,7 @@ void finishall_step() {
                     if (game::find_nearest_active(80, -100, e.x, e.y, mm, 64.0f, 0)) continue;
                 }
                 const float dx = e.x - g_fa_marker_x, dy = e.y - g_fa_marker_y;
-                if (dx * dx + dy * dy <= 120.0f * 120.0f) {
+                if (dx * dx + dy * dy <= g_fa_guard_radius * g_fa_guard_radius) {
                     char b[224];
                     std::snprintf(b, sizeof(b), "finishall pre-space guard round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f",
                                   g_fa_executed + 1, e.object_index, e.instance_id, e.x, e.y,
