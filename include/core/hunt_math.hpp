@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 // Pure geometry for the QA hunt warp trigger (no Win32 dependencies, unit-tested).
 //
 // hunt_step() teleports the player to `standoff` px from the target whenever the
@@ -95,6 +96,34 @@ inline constexpr int kHuntAimCapNormal = 45;
 inline constexpr int kHuntAimCapGuard = 2;
 inline constexpr int hunt_aim_cap(bool is_guard) {
     return is_guard ? kHuntAimCapGuard : kHuntAimCapNormal;
+}
+
+// Moving-crawler swing gate (s351d experiment): a stationary 186 (100945,
+// room 11) dies to a blind warp_cursor swing like any melee target (hits at
+// 10.0 with snapshot cursor 239 px off), but the crawling 186 (101061, room
+// 12) whiffed every swing thrown while it fled: 11.6-11.7 px (cursor 73-84 px
+// off) and 7.0-8.5 px (off 9.6-11.8); the only hits on the moving crawler
+// (s346 8.5 px, off 1.5) and the second-swing hit on 100781 (off 2.8) had
+// the snapshot cursor really on the target. Guard hunts on an obj=186 that
+// displaced more than kHuntCrawlerMoveDist from where the hunt first saw it:
+// hold ~10 px (standoff 10 +/- 2), call warp_cursor(tgt) + servo_aim_once
+// every frame, and click only when the fresh snapshot cursor is within
+// kHuntCursorTol of the target; after kHuntCrawlerGateFrames frames or
+// kHuntCrawlerGateMs ms fall back to the old blind flow.
+inline constexpr float kHuntCrawlerMoveDist = 2.5f;
+inline constexpr int kHuntCrawlerGateFrames = 10;
+inline constexpr uint32_t kHuntCrawlerGateMs = 320;
+inline constexpr float kHuntCrawlerGateStandoff = 10.0f;
+inline constexpr float kHuntCrawlerGateBand = 2.0f;
+inline constexpr bool hunt_crawler_moving(float moved_dist) {
+    return moved_dist > kHuntCrawlerMoveDist;
+}
+inline constexpr bool hunt_crawler_gate_upkeep(float dist) {
+    return dist < kHuntCrawlerGateStandoff - kHuntCrawlerGateBand ||
+           dist > kHuntCrawlerGateStandoff + kHuntCrawlerGateBand;
+}
+inline constexpr bool hunt_crawler_gate_wait(int frames_left, uint32_t elapsed_ms) {
+    return frames_left > 0 && elapsed_ms < kHuntCrawlerGateMs;
 }
 
 } // namespace hm2coop::core

@@ -65,6 +65,21 @@ static_assert(!hunt_swing_gate_warp(true, 0, kHuntCursorWaitMax), "cursor ok -> 
 static_assert(hunt_aim_cap(true) == 2, "guard pre-aim cap 2");
 static_assert(hunt_aim_cap(false) == 45, "regular hunt pre-aim cap 45");
 static_assert(kHuntAimCapGuard + kHuntAimCapNormal == 47, "pre-aim caps");
+// s351d moving-crawler gate: displaced 186 (101061 moved 7.5 px during the
+// pre-aim frames) waits for the cursor; static 186 (100945 moved 0 px) does not.
+static_assert(hunt_crawler_moving(2.6f), "2.6 px displacement starts the gate");
+static_assert(!hunt_crawler_moving(2.4f), "2.4 px displacement keeps the blind flow");
+static_assert(!hunt_crawler_moving(0.0f), "static 186 100945 stays blind");
+static_assert(hunt_crawler_gate_upkeep(7.9f), "below 10-2: warp back to 10");
+static_assert(!hunt_crawler_gate_upkeep(10.0f), "at standoff 10: hold");
+static_assert(hunt_crawler_gate_upkeep(12.1f), "above 10+2: follow the fleeing target");
+static_assert(hunt_crawler_gate_wait(10, 0), "fresh gate waits");
+static_assert(hunt_crawler_gate_wait(1, 319), "last frame within the ms budget waits");
+static_assert(!hunt_crawler_gate_wait(0, 100), "frames exhausted -> fallback");
+static_assert(!hunt_crawler_gate_wait(5, 320), "ms budget exhausted -> fallback");
+static_assert(kHuntCrawlerGateStandoff - kHuntCrawlerGateBand < 9.5f &&
+              kHuntCrawlerGateStandoff + kHuntCrawlerGateBand > 11.5f,
+              "gate hold band covers the 8-12 px swing window");
 
 int main() {
     bool ok = true;
