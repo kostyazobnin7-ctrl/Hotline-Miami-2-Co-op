@@ -1111,4 +1111,115 @@ bool read_abs_bytes(uintptr_t addr, void* out, size_t n) {
     return true;
 }
 
+// ---- QA read-only / ndestroy probes (@7 0x12D7FE0 / 0x12AC480) ----
+// Locate the first active world node with node+0x14 == id (dummy obj=7 head is
+// skipped: only d4==0 && d5==0 nodes are live instances).
+static uintptr_t find_active_node_by_id(int32_t instance_id) {
+    if (!g_exe_base || instance_id <= 0) return 0;
+    uintptr_t world = 0;
+    if (!safe_read(g_exe_base + RVA_WORLD_PTR, world) || !world) return 0;
+    uintptr_t end_node = 0, cur = 0;
+    safe_read(world + 0xFA8, end_node);
+    safe_read(world + 0xFAC, cur);
+    uint32_t count = 0;
+    while (cur && cur != end_node && count < 4096) {
+        ++count;
+        uint8_t d4 = 1, d5 = 1;
+        safe_read(cur + 0xD4, d4);
+        safe_read(cur + 0xD5, d5);
+        int32_t id14 = 0;
+        safe_read(cur + 0x14, id14);
+        if (d4 == 0 && d5 == 0 && id14 == instance_id) return cur;
+        uintptr_t nxt = 0;
+        if (!safe_read(cur + 0xD8, nxt)) break;
+        cur = nxt;
+    }
+    return 0;
+}
+
+void qa_rresolve_instance(int32_t instance_id) {
+    char b[384];
+    if (!g_exe_base) { HM2_LOG_WARN("QA", "rresolve: no exe base"); return; }
+    const uintptr_t node = find_active_node_by_id(instance_id);
+    if (!node) {
+        std::snprintf(b, sizeof(b), "rresolve id=%d: no active world node (resolver NOT called)", instance_id);
+        HM2_LOG_INFO("QA", b);
+        return;
+    }
+    uint32_t node10 = 0, node4c = 0, node18 = 0;
+    uint8_t d4 = 0, d5 = 0;
+    read_abs_bytes(node + 0x10, &node10, 4);
+    read_abs_bytes(node + 0x4c, &node4c, 4);
+    read_abs_bytes(node + 0x18, &node18, 4);
+    read_abs_bytes(node + 0xD4, &d4, 1);
+    read_abs_bytes(node + 0xD5, &d5, 1);
+    uint32_t table = 0;
+    if (!read_abs_bytes(resolve_exe_va(0x19BA408), &table, 4)) table = 0;
+    const uintptr_t fn_va = resolve_exe_va(0x12D7FE0);
+    uintptr_t r = 0;
+    bool called = false;
+    if (fn_va && is_readable(reinterpret_cast<const void*>(fn_va), 8)) {
+        using ResolveFn = uintptr_t(__thiscall*)(void*, int32_t);
+        ResolveFn fn = reinterpret_cast<ResolveFn>(fn_va);
+        r = fn(reinterpret_cast<void*>(static_cast<uintptr_t>(table)), instance_id);
+        called = true;
+    }
+    uint32_t r4 = 0, rc = 0, r10 = 0, r4c = 0;
+    if (r && is_readable(reinterpret_cast<const void*>(r), 0x50)) {
+        read_abs_bytes(r + 0x4, &r4, 4);
+        read_abs_bytes(r + 0xc, &rc, 4);
+        read_abs_bytes(r + 0x10, &r10, 4);
+        read_abs_bytes(r + 0x4c, &r4c, 4);
+    }
+    std::snprintf(b, sizeof(b),
+        "rresolve id=%d table=0x%08X called=%d node=0x%08X node[+4c]=0x%X node[+18]=%u d4=%u d5=%u node[+10]=0x%08X | r=0x%08X r[+4]=0x%X r[+c]=0x%08X r[+10]=0x%08X r[+4c]=0x%X | eq: r==node:%d r==node[+10]:%d r[+c]==node:%d r[+4c]==id:%d r[+4]==id:%d",
+        instance_id, table, called ? 1 : 0, static_cast<unsigned int>(node), node4c, node18,
+        static_cast<unsigned>(d4), static_cast<unsigned>(d5), node10,
+        static_cast<unsigned int>(r), r4, rc, r10, r4c,
+        (r == node) ? 1 : 0, (r == static_cast<uintptr_t>(node10)) ? 1 : 0,
+        (rc == static_cast<uint32_t>(node)) ? 1 : 0, (r4c == static_cast<uint32_t>(instance_id)) ? 1 : 0,
+        (r4 == static_cast<uint32_t>(instance_id)) ? 1 : 0);
+    HM2_LOG_INFO("QA", b);
+}
+
+int qa_ndestroy_instance(int32_t instance_id) {
+    char b[320];
+    if (!g_exe_base) return 0;
+    const uintptr_t node = find_active_node_by_id(instance_id);
+    if (!node) {
+        std::snprintf(b, sizeof(b), "ndestroy id=%d: no active world node (not called)", instance_id);
+        HM2_LOG_INFO("QA", b);
+        return 0;
+    }
+    uint32_t ref = 0, ref_node = 0;
+    if (!read_abs_bytes(node + 0x10, &ref, 4) || !ref ||
+        !read_abs_bytes(static_cast<uintptr_t>(ref) + 0xc, &ref_node, 4) ||
+        ref_node != static_cast<uint32_t>(node)) {
+        std::snprintf(b, sizeof(b), "ndestroy id=%d: ref check failed node=0x%08X ref=0x%08X ref[+c]=0x%08X (not called)",
+                      instance_id, static_cast<unsigned int>(node), ref, ref_node);
+        HM2_LOG_INFO("QA", b);
+        return 0;
+    }
+    const uintptr_t fn_va = resolve_exe_va(0x12AC480);
+    if (!fn_va || !is_readable(reinterpret_cast<const void*>(fn_va), 8)) {
+        std::snprintf(b, sizeof(b), "ndestroy id=%d: destroy fn unreadable", instance_id);
+        HM2_LOG_INFO("QA", b);
+        return 0;
+    }
+    using DestroyFn = void(__cdecl*)(void*, uint32_t);
+    DestroyFn fn = reinterpret_cast<DestroyFn>(fn_va);
+    fn(reinterpret_cast<void*>(static_cast<uintptr_t>(ref)), 0);
+    uint8_t d4 = 0, d5 = 0;
+    const bool alive = is_readable(reinterpret_cast<const void*>(node), 0xE0);
+    if (alive) {
+        read_abs_bytes(node + 0xD4, &d4, 1);
+        read_abs_bytes(node + 0xD5, &d5, 1);
+    }
+    std::snprintf(b, sizeof(b), "ndestroy id=%d node=0x%08X ref=0x%08X -> called 0x12AC480(ref,0); node readable=%d d4=%u d5=%u after",
+                  instance_id, static_cast<unsigned int>(node), ref, alive ? 1 : 0,
+                  static_cast<unsigned>(d4), static_cast<unsigned>(d5));
+    HM2_LOG_INFO("QA", b);
+    return 1;
+}
+
 } // namespace hm2coop::game

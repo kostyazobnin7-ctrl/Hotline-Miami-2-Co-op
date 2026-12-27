@@ -61,6 +61,10 @@ static_assert(hunt_swing_gate_warp(false, 0, kHuntCursorWaitMax), "gate: first a
 static_assert(hunt_swing_gate_warp(false, 1, kHuntCursorWaitMax), "gate: second arm");
 static_assert(!hunt_swing_gate_warp(false, 2, kHuntCursorWaitMax), "gate: limit -> servo aim");
 static_assert(!hunt_swing_gate_warp(true, 0, kHuntCursorWaitMax), "cursor ok -> click");
+// s351: guard hunts must not burn 45 frames of pre-aim while a 170 closes in.
+static_assert(hunt_aim_cap(true) == 2, "guard pre-aim cap 2");
+static_assert(hunt_aim_cap(false) == 45, "regular hunt pre-aim cap 45");
+static_assert(kHuntAimCapGuard + kHuntAimCapNormal == 47, "pre-aim caps");
 
 int main() {
     bool ok = true;
@@ -80,6 +84,7 @@ int main() {
     // trigger 5.5; with snapped=2 left the warp is blocked and the swing fires.
     check(!hunt_may_rewarp(2) && hunt_needs_warp(7.0f, 18.0f, 4.0f), "s343 186 dist 7.0 no re-warp while snapped");
     check(hunt_may_rewarp(0) && hunt_needs_warp(7.0f, 18.0f, 4.0f), "after snap window 7.0 would warp again");
+    check(hunt_aim_cap(true) == 2 && hunt_aim_cap(false) == 45, "s351 guard pre-aim cap 2, regular 45");
     if (!ok) return 1;
     std::puts("hunt warp: PASS (melee 18/10 -> 11.5, crawler 18/4 -> 5.5, clamp range*0.85 for small range / large standoff, no re-warp while snapped)");
     return 0;

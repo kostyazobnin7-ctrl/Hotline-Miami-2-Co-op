@@ -82,4 +82,19 @@ inline constexpr bool hunt_swing_gate_warp(bool cursor_ok, int wait_used, int wa
     return !cursor_ok && wait_used < wait_max;
 }
 
+// Pre-aim cap: the warp branch waits for servo_aim_once to converge before
+// teleporting (up to 45 frames). That is dead time: in s348b every hunt
+// warped on frame 45-46 (0.75-0.96 s), and in s351 f947 guard=2 on the woken
+// 230 (85 px, 142 px/s) spent 30 frames in pre-aim, never warped, and died;
+// guard=1 burned 45 frames (0.78 s) while the 170 closed in. warp_cursor()
+// on the warp frame plus the swing-frame warp_cursor already land hits
+// without pre-aim (the backoff branch warps with no pre-aim: s348b h784
+// 13.0 hit, h186 10.0 hit; s349 client 186 100945 4.0 -> 10 -> hit).
+// Guard hunts (g_hunt_sub) wait at most 2 frames; regular hunts keep 45.
+inline constexpr int kHuntAimCapNormal = 45;
+inline constexpr int kHuntAimCapGuard = 2;
+inline constexpr int hunt_aim_cap(bool is_guard) {
+    return is_guard ? kHuntAimCapGuard : kHuntAimCapNormal;
+}
+
 } // namespace hm2coop::core

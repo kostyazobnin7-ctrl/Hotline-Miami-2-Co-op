@@ -131,6 +131,13 @@ void dump_world_enemies();
 // to the live address, and read raw bytes at an absolute address.
 uintptr_t resolve_exe_va(uintptr_t va);
 bool read_abs_bytes(uintptr_t addr, void* out, size_t n);
+// QA read-only instance resolver probe (@7 ndestroy): find active world node by
+// instance id, call the engine id resolver 0x12D7FE0(table, id) and log the
+// node/ref fields. Never calls the destroy routine.
+void qa_rresolve_instance(int32_t instance_id);
+// QA ndestroy: same lookup, verify ref=[node+0x10] and [ref+0xc]==node, then
+// call the engine destroy 0x12AC480(ref, 0); returns 1 on called+verified.
+int qa_ndestroy_instance(int32_t instance_id);
 // QA: teleport the local player instance by writing its world position.
 bool warp_local_player(float x, float y);
 // QA: place the in-game aim cursor object (obj=38) at a world position.

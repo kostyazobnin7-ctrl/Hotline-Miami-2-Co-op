@@ -548,7 +548,11 @@ void hunt_step() {
         // Pre-aim before committing to the teleport: the click fires right after
         // the settle window, so the cursor must already sit on the target (a dog
         // kills the player about 16 frames after a close warp, s303).
-        if (!on_target && g_hunt_aim_wait < 45) {
+        // Guard hunts cap it at 2 frames (s351: f947 guard=2 on the woken 230
+        // at 85 px, 142 px/s, spent 30 frames here, never warped and died;
+        // guard=1 burned 45 frames while the 170 closed in). warp_cursor on
+        // the warp frame lands the hit without pre-aim (backoff branch).
+        if (!on_target && g_hunt_aim_wait < hunt_aim_cap(g_hunt_sub)) {
             ++g_hunt_aim_wait;
             return;
         }
@@ -1829,6 +1833,21 @@ void run_script_tick(int frame_counter) {
                 qa_log(b);
                 qa_dump_dwords(addr, n);
             }
+            ++g_pc;
+        } else if (op == "rresolve") {
+            // rresolve <id>: read-only probe of engine id resolver 0x12D7FE0
+            // (node/ref field comparison; never calls the destroy routine).
+            const int32_t id = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : 0;
+            game::qa_rresolve_instance(id);
+            ++g_pc;
+        } else if (op == "ndestroy") {
+            // ndestroy <id>: native destroy experiment 0x12AC480(ref,0) after
+            // verifying ref=[node+0x10] and [ref+0xc]==node.
+            const int32_t id = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : 0;
+            char b[160];
+            const int r = game::qa_ndestroy_instance(id);
+            std::snprintf(b, sizeof(b), "ndestroy id=%d called=%d", id, r);
+            qa_log(b);
             ++g_pc;
         } else if (op == "deact") {
             // QA experiment: write active-flag slot on enemy instances of obj.
