@@ -527,14 +527,13 @@ void hunt_step() {
         return;
     }
     if (hunt_needs_warp(dist, g_hunt_range, g_hunt_standoff)) {
-        // Warp straight away. The old 45-frame pre-aim at the player's stand
-        // point was left over from before warp_cursor(): now the cursor is
-        // snapped onto the target right after the teleport and the swing fires
-        // at settle+1, so pre-aim only kept the player parked while fast melee
-        // enemies closed in (s339: 170s ran 50+ px during pre-aim and killed
-        // the player at the 186 execution; successful melee hunts spent 48 of
-        // 49 frames in pre-aim, s336 h783). Non-warp swings still require
-        // on_target below.
+        // Pre-aim before committing to the teleport: the click fires right after
+        // the settle window, so the cursor must already sit on the target (a dog
+        // kills the player about 16 frames after a close warp, s303).
+        if (!on_target && g_hunt_aim_wait < 45) {
+            ++g_hunt_aim_wait;
+            return;
+        }
         float ux = g_hunt_beyond ? (tgt.x - snap.local_player.x) : (snap.local_player.x - tgt.x);
         float uy = g_hunt_beyond ? (tgt.y - snap.local_player.y) : (snap.local_player.y - tgt.y);
         const float ul = std::sqrt(ux * ux + uy * uy);
