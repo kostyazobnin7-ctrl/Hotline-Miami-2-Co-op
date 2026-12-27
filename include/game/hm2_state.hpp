@@ -65,6 +65,9 @@ inline constexpr bool is_local_player_candidate(int32_t object_index, int32_t pa
 
 struct GameSnapshot {
     bool        valid = false;
+    // QA instrumentation: monotonically increasing capture counter (hunt cur
+    // probes: "fresh snapshot" after warp_cursor = seq differs from warp frame).
+    uint32_t    seq = 0;
     int32_t     room_id = -1;
     int32_t     pending_room_id = -1;
     uint32_t    world_instance_count = 0;
@@ -135,6 +138,9 @@ bool read_abs_bytes(uintptr_t addr, void* out, size_t n);
 // instance id, call the engine id resolver 0x12D7FE0(table, id) and log the
 // node/ref fields. Never calls the destroy routine.
 void qa_rresolve_instance(int32_t instance_id);
+// QA rref: read-only check of the destroy-ref candidate at node[+0x10]
+// (dwords +0..+0x18, eq ref[+0xc]==node, ref[+0x10]!=0). No calls, no writes.
+void qa_rref_instance(int32_t instance_id);
 // QA ndestroy: same lookup, verify ref=[node+0x10] and [ref+0xc]==node, then
 // call the engine destroy 0x12AC480(ref, 0); returns 1 on called+verified.
 int qa_ndestroy_instance(int32_t instance_id);

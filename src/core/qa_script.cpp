@@ -105,6 +105,14 @@ int32_t g_hunt_lock_id = 0;  // wildcard hunts lock onto the first matching targ
 bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
 bool g_hunt_beyond = false;  // warp to the far side of the target (guard backstab)
 bool g_hunt_last_miss = false; // the last completed hunt ended with "hunt miss"
+// QA cur instrumentation (s351c, read-only logging, no behaviour change):
+// snapshot seq at the frame of the last warp_cursor call and the snapshot seq
+// of the frame right before it. On the next snapshot hunt_step logs
+// "hunt cur op=<kind>_next ..." to see whether warp_cursor(tgt) survives one
+// engine step or obj=38 is recomputed from OS cursor + camera.
+uint32_t g_hunt_warp_snap = 0;      // snap.seq of the last warp_cursor frame
+uint32_t g_hunt_cur_probe_snap = 0; // snap.seq before that warp_cursor (pending next-frame log)
+int g_hunt_cur_probe_kind = 0;      // 1 warp, 2 backoff, 3 swing
 
 // finishall state: compound execution loop. Repeats: pick nearest knocked-down
 // marker (obj=80 par=-100), wait until it stops sliding, warp onto it, press
@@ -430,6 +438,9 @@ void hunt_step() {
     auto end_hunt = [&]() {
         g_hunt_active = false;
         g_hunt_backoffs = 0;
+        g_hunt_warp_snap = 0;
+        g_hunt_cur_probe_snap = 0;
+        g_hunt_cur_probe_kind = 0;
         if (g_hunt_sub) {
             g_hunt_sub = false;
             if (g_hunt_last_miss) {
@@ -482,6 +493,45 @@ void hunt_step() {
         return;
     }
     if (g_hunt_id == 0 && g_hunt_lock_id == 0) g_hunt_lock_id = tgt.instance_id;
+    // QA cur probes (s351c, logging only): on the first snapshot taken after a
+    // warp_cursor() frame, log where the engine-side obj=38 cursor ended up.
+    // warp_cursor writes the node directly; whether the next GML step keeps it
+    // or recomputes world cursor from OS cursor + camera decides if a fresh
+    // snapshot cursor gate is usable at all.
+    if (g_hunt_cur_probe_snap != 0 && snap.seq != g_hunt_cur_probe_snap) {
+        const float ocx = snap.cursor_found ? snap.cursor_x : 0.0f;
+        const float ocy = snap.cursor_found ? snap.cursor_y : 0.0f;
+        const float odx = tgt.x - ocx, ody = tgt.y - ocy;
+        char pb[288];
+        std::snprintf(pb, sizeof(pb),
+                      "hunt cur op=%s_next warp_snap=%u snap=%u ds=%u found=%d cur=(%.1f,%.1f) tgt=(%.1f,%.1f) off=%.1f ppos=(%.1f,%.1f)",
+                      g_hunt_cur_probe_kind == 1 ? "warp" : g_hunt_cur_probe_kind == 2 ? "backoff" : "swing",
+                      g_hunt_cur_probe_snap, snap.seq, snap.seq - g_hunt_cur_probe_snap,
+                      snap.cursor_found ? 1 : 0, ocx, ocy, tgt.x, tgt.y, std::sqrt(odx * odx + ody * ody),
+                      snap.local_player.x, snap.local_player.y);
+        qa_log(pb);
+        g_hunt_cur_probe_snap = 0;
+        g_hunt_cur_probe_kind = 0;
+    }
+    // Log the cursor state (from the current snapshot, i.e. BEFORE this
+    // frame's warp_cursor takes effect) and arm the next-frame probe.
+    auto log_cur_op = [&](const char* kind, int kind_id) {
+        const float ocx = snap.cursor_found ? snap.cursor_x : 0.0f;
+        const float ocy = snap.cursor_found ? snap.cursor_y : 0.0f;
+        const float odx = tgt.x - ocx, ody = tgt.y - ocy;
+        const uint32_t since = (g_hunt_warp_snap != 0 && snap.seq >= g_hunt_warp_snap)
+                                   ? snap.seq - g_hunt_warp_snap : 0;
+        char pb[288];
+        std::snprintf(pb, sizeof(pb),
+                      "hunt cur op=%s snap=%u prev_warp_snap=%u since_prev=%u found=%d cur=(%.1f,%.1f) tgt=(%.1f,%.1f) off=%.1f ppos=(%.1f,%.1f)",
+                      kind, snap.seq, g_hunt_warp_snap, since, snap.cursor_found ? 1 : 0,
+                      ocx, ocy, tgt.x, tgt.y, std::sqrt(odx * odx + ody * ody),
+                      snap.local_player.x, snap.local_player.y);
+        qa_log(pb);
+        g_hunt_warp_snap = snap.seq;
+        g_hunt_cur_probe_snap = snap.seq;
+        g_hunt_cur_probe_kind = kind_id;
+    };
     if (g_hunt_verify_left > 0) {
         // A swing was thrown; verify THE swung target (not just "any target
         // matching the wildcard filter") left the active list.
@@ -568,6 +618,7 @@ void hunt_step() {
         // servo aim needed ~8 extra frames and the enemy's swing landed first.
         // Put the cursor straight back on the target to swing at settle+1.
         game::warp_cursor(tgt.x, tgt.y);
+        log_cur_op("warp", 1);
         ++g_hunt_warps;
         // The crawler 186 shoots back within ~5 frames of a close warp (s320:
         // warp2 at frame 64, player_dead at frame 69 before the 9-frame settle
@@ -601,6 +652,7 @@ void hunt_step() {
         const float ny = tgt.y + uy * back;
         const bool ok = game::warp_local_player(nx, ny);
         game::warp_cursor(tgt.x, tgt.y);
+        log_cur_op("backoff", 2);
         ++g_hunt_warps;
         g_hunt_cursor_snapped = 2;
         g_hunt_aim_settle = 0;
@@ -626,16 +678,20 @@ void hunt_step() {
     if (swing_ready) {
         g_hunt_cursor_snapped = 0;
         g_hunt_backoffs = 0;
+        const uint32_t prev_warp_snap = g_hunt_warp_snap;
+        const uint32_t warp_delta = (prev_warp_snap != 0 && snap.seq >= prev_warp_snap)
+                                        ? snap.seq - prev_warp_snap : 0;
         game::warp_cursor(tgt.x, tgt.y);
+        log_cur_op("swing", 3);
         ui::inject_raw_mouse_button(0, true);
         g_click_releases.push_back({0, 5, false, -1, -1});
         g_hunt_cooldown = g_hunt_sub ? 8 : 16;
         ++g_hunt_swings;
         g_hunt_swung_id = tgt.instance_id;
-        char b[256];
-        std::snprintf(b, sizeof(b), "hunt swing=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f) ppos=(%.1f,%.1f)",
+        char b[320];
+        std::snprintf(b, sizeof(b), "hunt swing=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f cur=(%.1f,%.1f) ppos=(%.1f,%.1f) snap=%u prev_warp_snap=%u wd=%u",
                       g_hunt_swings, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, dist, cx, cy,
-                      snap.local_player.x, snap.local_player.y);
+                      snap.local_player.x, snap.local_player.y, snap.seq, prev_warp_snap, warp_delta);
         qa_log(b);
         if (g_hunt_max_swings > 0 && g_hunt_swings >= g_hunt_max_swings) g_hunt_verify_left = 20;
     }
@@ -847,6 +903,9 @@ void finishall_step() {
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_cursor_snapped = 0;
                 g_hunt_backoffs = 0;
+                g_hunt_warp_snap = 0;
+                g_hunt_cur_probe_snap = 0;
+                g_hunt_cur_probe_kind = 0;
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
                 g_hunt_beyond = false;
@@ -1298,6 +1357,9 @@ void run_script_tick(int frame_counter) {
             g_hunt_aim_wait = 0;
             g_hunt_cursor_snapped = 0;
             g_hunt_backoffs = 0;
+            g_hunt_warp_snap = 0;
+            g_hunt_cur_probe_snap = 0;
+            g_hunt_cur_probe_kind = 0;
             g_hunt_swung_id = 0;
             g_hunt_lock_id = 0;
             g_hunt_beyond = false;
@@ -1839,6 +1901,12 @@ void run_script_tick(int frame_counter) {
             // (node/ref field comparison; never calls the destroy routine).
             const int32_t id = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : 0;
             game::qa_rresolve_instance(id);
+            ++g_pc;
+        } else if (op == "rref") {
+            // rref <id>: read-only probe of the destroy-ref candidate
+            // node[+0x10] (dwords +0..+1c, eq ref[+0xc]==node). No calls.
+            const int32_t id = ins.args.size() > 0 ? std::atoi(ins.args[0].c_str()) : 0;
+            game::qa_rref_instance(id);
             ++g_pc;
         } else if (op == "ndestroy") {
             // ndestroy <id>: native destroy experiment 0x12AC480(ref,0) after

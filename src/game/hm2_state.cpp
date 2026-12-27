@@ -114,7 +114,9 @@ void init_game_offsets(uintptr_t exe_base) {
 }
 
 GameSnapshot read_game_snapshot() {
+    static uint32_t s_snap_seq = 0;
     GameSnapshot snap{};
+    snap.seq = ++s_snap_seq;
     if (!g_exe_base) return snap;
 
     uintptr_t rm_ptr = 0;
@@ -1179,6 +1181,40 @@ void qa_rresolve_instance(int32_t instance_id) {
         (r == node) ? 1 : 0, (r == static_cast<uintptr_t>(node10)) ? 1 : 0,
         (rc == static_cast<uint32_t>(node)) ? 1 : 0, (r4c == static_cast<uint32_t>(instance_id)) ? 1 : 0,
         (r4 == static_cast<uint32_t>(instance_id)) ? 1 : 0);
+    HM2_LOG_INFO("QA", b);
+}
+
+void qa_rref_instance(int32_t instance_id) {
+    char b[512];
+    if (!g_exe_base) { HM2_LOG_WARN("QA", "rref: no exe base"); return; }
+    const uintptr_t node = find_active_node_by_id(instance_id);
+    if (!node) {
+        std::snprintf(b, sizeof(b), "rref id=%d: no active world node", instance_id);
+        HM2_LOG_INFO("QA", b);
+        return;
+    }
+    uint32_t ref = 0;
+    read_abs_bytes(node + 0x10, &ref, 4);
+    uint32_t d[8] = {0};
+    const bool readable = ref && is_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(ref)), 0x20);
+    if (readable) read_abs_bytes(static_cast<uintptr_t>(ref), d, sizeof(d));
+    uint32_t node0 = 0, node4 = 0, node8 = 0, nodec = 0, node14 = 0, node18 = 0;
+    read_abs_bytes(node + 0x0, &node0, 4);
+    read_abs_bytes(node + 0x4, &node4, 4);
+    read_abs_bytes(node + 0x8, &node8, 4);
+    read_abs_bytes(node + 0xc, &nodec, 4);
+    read_abs_bytes(node + 0x14, &node14, 4);
+    read_abs_bytes(node + 0x18, &node18, 4);
+    // d[k] = ref[+4*k]: d[0]=+0, d[1]=+4, d[2]=+8, d[3]=+c, d[4]=+10, d[5]=+14, d[6]=+18, d[7]=+1c.
+    const int eq_c = (d[3] == static_cast<uint32_t>(node)) ? 1 : 0;
+    const int eq_10 = (d[4] == static_cast<uint32_t>(node)) ? 1 : 0;
+    const int eq_14 = (d[5] == static_cast<uint32_t>(node)) ? 1 : 0;
+    const int eq_4 = (d[1] == static_cast<uint32_t>(node)) ? 1 : 0;
+    std::snprintf(b, sizeof(b),
+        "rref id=%d node=0x%08X node[+0..+18]=%08X,%08X,%08X,%08X,%08X,%08X | ref=node[+10]=0x%08X readable=%d ref[+0]=0x%08X [+4]=0x%08X [+8]=0x%08X [+c]=0x%08X [+10]=0x%08X [+14]=0x%08X [+18]=0x%08X [+1c]=0x%08X | eq ref[+c]==node:%d ref[+10]==node:%d ref[+14]==node:%d ref[+4]==node:%d ref[+10]!=0:%d",
+        instance_id, static_cast<unsigned int>(node), node0, node4, node8, nodec, node14, node18,
+        ref, readable ? 1 : 0, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+        eq_c, eq_10, eq_14, eq_4, (d[4] != 0) ? 1 : 0);
     HM2_LOG_INFO("QA", b);
 }
 
