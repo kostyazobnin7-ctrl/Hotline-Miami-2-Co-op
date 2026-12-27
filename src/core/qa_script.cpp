@@ -2,6 +2,7 @@
 // Executes a small line-based script of synthetic inputs and memory dumps.
 // Only enabled by the -coop_script command line flag.
 #include "core/qa_script.hpp"
+#include "core/hunt_math.hpp"
 #include "core/mod_main.hpp"
 #include "diag/logger.hpp"
 #include "game/hm2_state.hpp"
@@ -102,6 +103,7 @@ int32_t g_hunt_swung_id = 0; // instance id of the target the last swing was aim
 int32_t g_hunt_lock_id = 0;  // wildcard hunts lock onto the first matching target until it leaves
 bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
 bool g_hunt_beyond = false;  // warp to the far side of the target (guard backstab)
+bool g_hunt_last_miss = false; // the last completed hunt ended with "hunt miss"
 
 // finishall state: compound execution loop. Repeats: pick nearest knocked-down
 // marker (obj=80 par=-100), wait until it stops sliding, warp onto it, press
@@ -119,6 +121,11 @@ float g_fa_marker_x = 0.0f, g_fa_marker_y = 0.0f, g_fa_lastx = 0.0f, g_fa_lasty 
 // and kills the hidden player, s303). Sleepers 229/230 are ignored until woken.
 float g_fa_guard_radius = 100.0f;
 int g_fa_guard_count = 0;
+// Guard anti-loop: a guard target that ended in "hunt miss" is not re-picked for
+// the next few guard dispatches (s338: 100784 at 12.3 px from the safe point
+// absorbed 10+ guard rounds with `hunt miss swings=2`, the markers expired).
+int32_t g_fa_guard_skip_id = 0;
+int g_fa_guard_skip_left = 0;
 
 // aimto / aimenemy state: closed-loop servo of the in-game aim cursor (obj=38).
 // The game applies raw mouse deltas with 1-2 frames of latency, so we inject one
@@ -413,9 +420,15 @@ void hunt_step() {
         g_hunt_active = false;
         if (g_hunt_sub) {
             g_hunt_sub = false;
+            if (g_hunt_last_miss) {
+                g_fa_guard_skip_id = g_hunt_swung_id;
+                g_fa_guard_skip_left = 3;
+            }
+            g_hunt_last_miss = false;
             g_fa_stage = 0;
             g_fa_timer = 6;
         } else {
+            g_hunt_last_miss = false;
             ++g_pc;
         }
     };
@@ -476,6 +489,7 @@ void hunt_step() {
             std::snprintf(b, sizeof(b), "hunt miss swings=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f)",
                           g_hunt_swings, v.object_index, v.parent_index, v.instance_id, v.x, v.y);
             qa_log(b);
+            g_hunt_last_miss = true;
             end_hunt();
             return;
         }
@@ -512,7 +526,7 @@ void hunt_step() {
         }
         return;
     }
-    if (dist > g_hunt_range * 0.85f) {
+    if (hunt_needs_warp(dist, g_hunt_range, g_hunt_standoff)) {
         // Pre-aim before committing to the teleport: the click fires right after
         // the settle window, so the cursor must already sit on the target (a dog
         // kills the player about 16 frames after a close warp, s303).
@@ -730,6 +744,7 @@ void finishall_step() {
                     game::ActiveInstance mm{};
                     if (game::find_nearest_active(80, -100, e.x, e.y, mm, 64.0f, 0)) continue;
                 }
+                if (g_fa_guard_skip_left > 0 && e.instance_id == g_fa_guard_skip_id) continue;
                 const float dx = e.x - m.x, dy = e.y - m.y;
                 const float d2 = dx * dx + dy * dy;
                 const float px = e.x - snap.local_player.x, py = e.y - snap.local_player.y;
@@ -739,6 +754,7 @@ void finishall_step() {
             }
             if (tid != 0) {
                 ++g_fa_guard_count;
+                if (g_fa_guard_skip_left > 0 && tid != g_fa_guard_skip_id) --g_fa_guard_skip_left;
                 g_hunt_obj = -1; g_hunt_par = -1; g_hunt_id = tid;
                 g_hunt_range = 18.0f; g_hunt_total = 200; g_hunt_max_swings = 2;
                 // Guard strikes always land on the player's side and swing on
@@ -759,6 +775,7 @@ void finishall_step() {
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
                 g_hunt_beyond = false;
+                g_hunt_last_miss = false;
                 g_hunt_sub = true;
                 g_hunt_active = true;
                 g_fa_stage = 7;
@@ -1128,6 +1145,7 @@ void run_script_tick(int frame_counter) {
             g_hunt_swung_id = 0;
             g_hunt_lock_id = 0;
             g_hunt_beyond = false;
+            g_hunt_last_miss = false;
             g_hunt_sub = false;
             g_hunt_active = true;
             {
@@ -1165,6 +1183,8 @@ void run_script_tick(int frame_counter) {
             g_fa_still_ok = 0;
             g_fa_marker_id = 0;
             g_fa_guard_count = 0;
+            g_fa_guard_skip_id = 0;
+            g_fa_guard_skip_left = 0;
             g_fa_active = true;
             {
                 char b[256];

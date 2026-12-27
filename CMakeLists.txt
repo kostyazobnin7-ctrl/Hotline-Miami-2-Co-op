@@ -169,6 +169,10 @@ add_executable(hm2_knockdown_tracker_test tests/knockdown_tracker_test.cpp)
 target_include_directories(hm2_knockdown_tracker_test PRIVATE include)
 add_test(NAME knockdown_tracker COMMAND hm2_knockdown_tracker_test)
 
+add_executable(hm2_hunt_warp_test tests/hunt_warp_test.cpp)
+target_include_directories(hm2_hunt_warp_test PRIVATE include)
+add_test(NAME hunt_warp COMMAND hm2_hunt_warp_test)
+
 add_executable(hm2_vanilla_save_test tests/vanilla_save_test.cpp
     src/persist/vanilla_save_isolation.cpp src/persist/save_sync.cpp)
 target_include_directories(hm2_vanilla_save_test PRIVATE include)
