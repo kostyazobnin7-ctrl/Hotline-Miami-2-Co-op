@@ -28,4 +28,15 @@ inline constexpr bool hunt_needs_warp(float dist, float range, float standoff) {
     return dist > hunt_warp_trigger(range, standoff);
 }
 
+// hunt_step() snaps the world cursor onto the target right after a warp and
+// keeps on_target forced for a few frames (g_hunt_cursor_snapped > 0). A moving
+// target can drift back outside hunt_warp_trigger before the settle ends: the
+// s343 guard-hunt on 186 landed at standoff 4 (trigger 5.5), two frames later
+// the crawler was 7.0 px away, so hunt_step re-warped every ~2 frames and never
+// reached the swing branch (0 swings, player dead). While that snap window is
+// still open the swing must win over a second warp.
+inline constexpr bool hunt_may_rewarp(int cursor_snapped_left) {
+    return cursor_snapped_left <= 0;
+}
+
 } // namespace hm2coop::core

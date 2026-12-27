@@ -127,6 +127,10 @@ int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, f
 // (objKnockedOut) markers near vanished enemies.
 std::vector<ActiveInstance> read_world_instances_by_object(int32_t object_index, int32_t parent_filter);
 void dump_world_enemies();
+// QA read-only memory inspection (rmem ops): map an exe ImageBase-0x400000 VA
+// to the live address, and read raw bytes at an absolute address.
+uintptr_t resolve_exe_va(uintptr_t va);
+bool read_abs_bytes(uintptr_t addr, void* out, size_t n);
 // QA: teleport the local player instance by writing its world position.
 bool warp_local_player(float x, float y);
 // QA: place the in-game aim cursor object (obj=38) at a world position.

@@ -526,7 +526,13 @@ void hunt_step() {
         }
         return;
     }
-    if (hunt_needs_warp(dist, g_hunt_range, g_hunt_standoff)) {
+    // Do not warp again while the cursor is still snapped onto the target from
+    // the previous warp (g_hunt_cursor_snapped > 0): the settle is already
+    // running and the swing fires on settle+1. Without this guard a fast target
+    // that stays just outside hunt_warp_trigger (s343 guard-hunt on 186: dist
+    // 7.0 > trigger 5.5 for standoff 4) re-warps every ~2 frames forever and
+    // never reaches the swing branch.
+    if (hunt_may_rewarp(g_hunt_cursor_snapped) && hunt_needs_warp(dist, g_hunt_range, g_hunt_standoff)) {
         // Pre-aim before committing to the teleport: the click fires right after
         // the settle window, so the cursor must already sit on the target (a dog
         // kills the player about 16 frames after a close warp, s303).
@@ -987,6 +993,31 @@ void process_timed_releases() {
         } else {
             ++i;
         }
+    }
+}
+
+// QA read-only dword dump (rmem ops): hex + unsigned/signed/float per dword,
+// plus double interpretation at 16-byte GMLValue slots (offsets 0, 16, ...).
+void qa_dump_dwords(uintptr_t addr, int n) {
+    char b[192];
+    for (int i = 0; i < n; ++i) {
+        uint32_t v = 0;
+        if (!game::read_abs_bytes(addr + static_cast<uintptr_t>(i) * 4, &v, sizeof(v))) {
+            std::snprintf(b, sizeof(b), "rmem +%02X unreadable", i * 4);
+            qa_log(b);
+            return;
+        }
+        float f = 0.0f;
+        std::memcpy(&f, &v, sizeof(f));
+        std::snprintf(b, sizeof(b), "rmem +%02X = 0x%08X u=%u i=%d f=%.6g",
+                      i * 4, v, v, static_cast<int32_t>(v), static_cast<double>(f));
+        qa_log(b);
+    }
+    for (int i = 0; i + 1 < n; i += 4) {
+        double d = 0.0;
+        if (!game::read_abs_bytes(addr + static_cast<uintptr_t>(i) * 4, &d, sizeof(d))) break;
+        std::snprintf(b, sizeof(b), "rmem dbl +%02X = %.6f", i * 4, d);
+        qa_log(b);
     }
 }
 
@@ -1610,6 +1641,71 @@ void run_script_tick(int frame_counter) {
             ++g_pc;
         } else if (op == "enemies") {
             game::dump_world_enemies();
+            ++g_pc;
+        } else if (op == "rmem" || op == "rmem_abs") {
+            // rmem <va> <n>: read-only dword dump at exe VA (ImageBase 0x400000).
+            // rmem_abs <addr> <n>: same at a raw absolute address (heap pointers).
+            const uintptr_t va = ins.args.size() > 0 ? static_cast<uintptr_t>(std::strtoull(ins.args[0].c_str(), nullptr, 0)) : 0;
+            const int n = ins.args.size() > 1 ? std::atoi(ins.args[1].c_str()) : 1;
+            const uintptr_t addr = (op == "rmem") ? game::resolve_exe_va(va) : va;
+            if (!addr) {
+                qa_log("rmem: unresolved address");
+            } else {
+                char b[192];
+                std::snprintf(b, sizeof(b), "rmem %s=0x%08X (va=0x%08X) n=%d:",
+                              op == "rmem" ? "va" : "abs", static_cast<unsigned int>(addr),
+                              static_cast<unsigned int>(va), n);
+                qa_log(b);
+                qa_dump_dwords(addr, n);
+            }
+            ++g_pc;
+        } else if (op == "rmem_ptr") {
+            // rmem_ptr <va> <disp> <n>: read the 32-bit pointer stored at exe VA
+            // (ImageBase 0x400000), then dump n dwords read-only at ptr+disp.
+            const uintptr_t va = ins.args.size() > 0 ? static_cast<uintptr_t>(std::strtoull(ins.args[0].c_str(), nullptr, 0)) : 0;
+            const int32_t disp = ins.args.size() > 1 ? static_cast<int32_t>(std::strtol(ins.args[1].c_str(), nullptr, 0)) : 0;
+            const int n = ins.args.size() > 2 ? std::atoi(ins.args[2].c_str()) : 4;
+            const uintptr_t slot = game::resolve_exe_va(va);
+            uint32_t ptr = 0;
+            char b[192];
+            if (!slot || !game::read_abs_bytes(slot, &ptr, sizeof(ptr)) || !ptr) {
+                std::snprintf(b, sizeof(b), "rmem_ptr va=0x%08X: ptr unreadable/null", static_cast<unsigned int>(va));
+                qa_log(b);
+            } else {
+                const uintptr_t addr = static_cast<uintptr_t>(ptr) + static_cast<uintptr_t>(static_cast<uint32_t>(disp));
+                std::snprintf(b, sizeof(b), "rmem_ptr va=0x%08X -> ptr=0x%08X +0x%X = 0x%08X n=%d:",
+                              static_cast<unsigned int>(va), ptr, static_cast<unsigned int>(disp),
+                              static_cast<unsigned int>(addr), n);
+                qa_log(b);
+                qa_dump_dwords(addr, n);
+            }
+            ++g_pc;
+        } else if (op == "rmem_ptr2") {
+            // rmem_ptr2 <va> <off_ptr> <off_dump> <n>: read the 32-bit pointer P
+            // stored at exe VA (ImageBase 0x400000), read the 32-bit node pointer
+            // N stored at P+off_ptr, then dump n read-only dwords at N+off_dump.
+            const uintptr_t va = ins.args.size() > 0 ? static_cast<uintptr_t>(std::strtoull(ins.args[0].c_str(), nullptr, 0)) : 0;
+            const int32_t off_ptr = ins.args.size() > 1 ? static_cast<int32_t>(std::strtol(ins.args[1].c_str(), nullptr, 0)) : 0;
+            const int32_t off_dump = ins.args.size() > 2 ? static_cast<int32_t>(std::strtol(ins.args[2].c_str(), nullptr, 0)) : 0;
+            const int n = ins.args.size() > 3 ? std::atoi(ins.args[3].c_str()) : 4;
+            const uintptr_t slot = game::resolve_exe_va(va);
+            uint32_t ptr = 0, node = 0;
+            char b[224];
+            if (!slot || !game::read_abs_bytes(slot, &ptr, sizeof(ptr)) || !ptr) {
+                std::snprintf(b, sizeof(b), "rmem_ptr2 va=0x%08X: ptr unreadable/null", static_cast<unsigned int>(va));
+                qa_log(b);
+            } else if (!game::read_abs_bytes(static_cast<uintptr_t>(ptr) + static_cast<uint32_t>(off_ptr), &node, sizeof(node)) || !node) {
+                std::snprintf(b, sizeof(b), "rmem_ptr2 va=0x%08X ptr=0x%08X +0x%X: node unreadable/null",
+                              static_cast<unsigned int>(va), ptr, static_cast<unsigned int>(off_ptr));
+                qa_log(b);
+            } else {
+                const uintptr_t addr = static_cast<uintptr_t>(node) + static_cast<uintptr_t>(static_cast<uint32_t>(off_dump));
+                std::snprintf(b, sizeof(b), "rmem_ptr2 va=0x%08X -> ptr=0x%08X -> node=[ptr+0x%X]=0x%08X dump at 0x%08X (off 0x%X) n=%d:",
+                              static_cast<unsigned int>(va), ptr, static_cast<unsigned int>(off_ptr), node,
+                              static_cast<unsigned int>(addr), static_cast<unsigned int>(off_dump), n);
+                qa_log(b);
+                qa_dump_dwords(addr, n);
+            }
             ++g_pc;
         } else if (op == "deact") {
             // QA experiment: write active-flag slot on enemy instances of obj.

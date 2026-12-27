@@ -20,6 +20,13 @@ static_assert(!hunt_needs_warp(10.0f, 18.0f, 10.0f), "10.0 px swings in place");
 static_assert(!hunt_needs_warp(11.5f, 18.0f, 10.0f), "trigger boundary is not a warp");
 static_assert(hunt_needs_warp(6.0f, 18.0f, 4.0f), "crawler 186 beyond 5.5 warps to 4");
 static_assert(!hunt_needs_warp(4.0f, 18.0f, 4.0f), "crawler 186 at standoff swings");
+// s343: after a warp the cursor snap window must block a second warp even when
+// the moving target drifted back beyond the trigger (186 at 7.0 px > 5.5).
+static_assert(!hunt_may_rewarp(4), "snap window just set: no re-warp");
+static_assert(!hunt_may_rewarp(2), "snap window mid: no re-warp");
+static_assert(!hunt_may_rewarp(1), "last snap frame: no re-warp");
+static_assert(hunt_may_rewarp(0), "snap window over: warp allowed");
+static_assert(hunt_may_rewarp(-1), "defensive: negative means not snapped");
 
 int main() {
     bool ok = true;
@@ -35,7 +42,11 @@ int main() {
     check(!hunt_needs_warp(9.4f, 18.0f, 10.0f), "melee 9.4 swings in place");
     check(hunt_warp_trigger(18.0f, 10.0f) == 11.5f && hunt_warp_trigger(18.0f, 4.0f) == 5.5f,
           "triggers for melee and crawler");
+    // s343 guard-hunt on 186: warp -> settle=1 -> crawler moved to 7.0 px >
+    // trigger 5.5; with snapped=2 left the warp is blocked and the swing fires.
+    check(!hunt_may_rewarp(2) && hunt_needs_warp(7.0f, 18.0f, 4.0f), "s343 186 dist 7.0 no re-warp while snapped");
+    check(hunt_may_rewarp(0) && hunt_needs_warp(7.0f, 18.0f, 4.0f), "after snap window 7.0 would warp again");
     if (!ok) return 1;
-    std::puts("hunt warp: PASS (melee 18/10 -> 11.5, crawler 18/4 -> 5.5, clamp range*0.85 for small range / large standoff)");
+    std::puts("hunt warp: PASS (melee 18/10 -> 11.5, crawler 18/4 -> 5.5, clamp range*0.85 for small range / large standoff, no re-warp while snapped)");
     return 0;
 }

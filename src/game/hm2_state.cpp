@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace hm2coop::game {
 
@@ -1089,6 +1090,25 @@ bool find_nearest_active(int32_t obj_filter, int32_t par_filter, float from_x, f
         cur = nxt;
     }
     return found;
+}
+
+// QA read-only memory inspection (rmem ops). Static RE addresses are given as
+// VAs with the preferred ImageBase 0x400000; map them into the live module
+// window only (exe ~26 MB, globals live around +0x15B...); anything else is
+// treated as a raw absolute address (heap pointers).
+uintptr_t resolve_exe_va(uintptr_t va) {
+    if (!g_exe_base) return 0;
+    if (va >= 0x400000u && va < 0x400000u + 0x1C00000u) {
+        return g_exe_base + (va - 0x400000u);
+    }
+    return va;
+}
+
+bool read_abs_bytes(uintptr_t addr, void* out, size_t n) {
+    if (!addr || !out || n == 0) return false;
+    if (!is_readable(reinterpret_cast<const void*>(addr), n)) return false;
+    std::memcpy(out, reinterpret_cast<const void*>(addr), n);
+    return true;
 }
 
 } // namespace hm2coop::game
