@@ -581,7 +581,7 @@ void hunt_step() {
         qa_log(b);
         return;
     }
-    if (g_hunt_cooldown <= 0 && g_hunt_backoffs < 1 && hunt_swing_too_close(dist, tgt.object_index)) {
+    if (g_hunt_backoffs < 1 && hunt_swing_too_close(dist, tgt.object_index)) {
         // Too close: a melee swing whiffs under ~9.5 px on a moving target
         // (s344 6.0, s346 5.6, s348 7.8; hits land at 9.4-13.0). The regular
         // warp trigger does not fire here because the target is already
@@ -612,11 +612,13 @@ void hunt_step() {
     // the swing frame it is the cursor from before warp_cursor (1-2 frames of
     // lag): 26/29 hits in s344/s346/s348 had cur_off 39-302 px (s346 231 hit
     // with cur 86 px off). Do not gate on it here.
-    // One backoff is allowed per target approach; after it, 186 may click
-    // down to 5.0 px so a fast crawler cannot loop the backoff.
+    // One backoff is allowed per target approach; after it, the floor is
+    // relaxed (melee 9.0, crawler 5.0) so a fast target cannot loop or stall
+    // the swing when the backoff distance lands just under 9.4.
+    const bool relaxed_ok = g_hunt_backoffs > 0 &&
+        dist >= (tgt.object_index == 186 ? 5.0f : 9.0f);
     const bool swing_ready = on_target && g_hunt_cooldown <= 0 &&
-        (hunt_swing_ok(dist, g_hunt_range, tgt.object_index) ||
-         (g_hunt_backoffs > 0 && tgt.object_index == 186 && dist >= 5.0f));
+        (hunt_swing_ok(dist, g_hunt_range, tgt.object_index) || relaxed_ok);
     if (swing_ready) {
         g_hunt_cursor_snapped = 0;
         g_hunt_backoffs = 0;

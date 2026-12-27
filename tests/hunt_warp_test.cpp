@@ -39,7 +39,8 @@ static_assert(!hunt_swing_ok(7.8f, 18.0f, 170), "7.8 must not click");
 static_assert(!hunt_swing_ok(19.0f, 18.0f, 170), "outside range must not click");
 static_assert(!hunt_needs_warp(7.8f, 18.0f, 10.0f) && hunt_swing_too_close(7.8f, 170),
               "s348: too close without warp trigger -> forced backoff");
-static_assert(hunt_backoff_dist(170) == 13.0f && hunt_backoff_dist(184) == 13.0f, "melee backoff 13");
+static_assert(hunt_backoff_dist(170) == 14.0f && hunt_backoff_dist(184) == 14.0f && hunt_backoff_dist(183) == 14.0f,
+              "melee backoff 14");
 static_assert(hunt_backoff_dist(186) == 10.0f, "crawler backoff 10");
 static_assert(hunt_swing_too_close(5.6f, 186), "s346: 186 whiff at 5.6");
 static_assert(!hunt_swing_too_close(6.5f, 186), "6.5 px is the 186 swing floor");

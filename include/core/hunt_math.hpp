@@ -47,7 +47,7 @@ inline constexpr bool hunt_may_rewarp(int cursor_snapped_left) {
 // 186 sits at standoff 4 and is confirmed at 8.5, whiffed at 5.6 (s346).
 inline constexpr float kHuntMinSwingDist = 9.4f;
 inline constexpr float kHuntMinSwingDistCrawler = 6.5f;
-inline constexpr float kHuntBackoffDist = 13.0f;
+inline constexpr float kHuntBackoffDist = 14.0f;
 inline constexpr float kHuntBackoffDistCrawler = 10.0f;
 
 inline constexpr float hunt_min_swing_dist(int object_index) {
