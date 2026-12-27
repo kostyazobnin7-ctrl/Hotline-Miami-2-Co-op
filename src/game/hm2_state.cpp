@@ -819,6 +819,30 @@ int set_world_enemy_flag(int32_t object_index, int slot, uint8_t value) {
     return changed;
 }
 
+// Native destroy for a world node: 0x12AC480(ref,0), ref = node[+0x10].
+// Verified read-only in s352 (rref: ref[+0xc]==node, ref[+0x10]!=0) and in
+// s354/s355 (6/6 targets: node d4=1, leaves the active list in ~0.3 s, no
+// crash, no extra instances; s355 the 11->12 exit opens on walk-through).
+// The wrapper ref[+0x10] is shared per object (e.g. 0x1688BF10 for obj 170):
+// 0x12EA720 unlinks the element whose pointer equals ref, while the anti-dup
+// check keys on ref[+4] (GML instance id). Never call the destroy fn on an
+// unverified ref - fall back to the old raw active-flag write instead.
+static bool native_destroy_world_node(uintptr_t node) {
+    if (!node || !g_exe_base) return false;
+    uint32_t ref = 0, ref_node = 0, ref_wrap = 0;
+    if (!read_abs_bytes(node + 0x10, &ref, 4) || !ref) return false;
+    if (!is_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(ref)), 0x20)) return false;
+    if (!read_abs_bytes(static_cast<uintptr_t>(ref) + 0xc, &ref_node, 4) ||
+        ref_node != static_cast<uint32_t>(node))
+        return false;
+    if (!read_abs_bytes(static_cast<uintptr_t>(ref) + 0x10, &ref_wrap, 4) || !ref_wrap) return false;
+    const uintptr_t fn_va = resolve_exe_va(0x12AC480);
+    if (!fn_va || !is_readable(reinterpret_cast<const void*>(fn_va), 8)) return false;
+    using DestroyFn = void(__cdecl*)(void*, uint32_t);
+    reinterpret_cast<DestroyFn>(fn_va)(reinterpret_cast<void*>(static_cast<uintptr_t>(ref)), 0);
+    return true;
+}
+
 int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, float y) {
     if (!g_exe_base) return 0;
     uintptr_t world = 0;
@@ -840,6 +864,9 @@ int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, f
             safe_read(cur + 0x14, id14);
             if (is_syncable_enemy(obj18, par1c)) {
                 if (instance_id > 0 && id14 == instance_id) {
+                    // Branch B: native destroy (same end state as an execution)
+                    // when the ref verifies; raw flag write is the fallback.
+                    if (native_destroy_world_node(cur)) return 1;
                     if (is_writable(reinterpret_cast<void*>(cur + 0xD4), 1)) {
                         *reinterpret_cast<uint8_t*>(cur + 0xD4) = 1;
                         return 1;
@@ -860,9 +887,12 @@ int deactivate_world_enemy(int32_t instance_id, int32_t object_index, float x, f
         if (!safe_read(cur + 0xD8, nxt)) break;
         cur = nxt;
     }
-    if (fallback && is_writable(reinterpret_cast<void*>(fallback + 0xD4), 1)) {
-        *reinterpret_cast<uint8_t*>(fallback + 0xD4) = 1;
-        return 1;
+    if (fallback) {
+        if (native_destroy_world_node(fallback)) return 1;
+        if (is_writable(reinterpret_cast<void*>(fallback + 0xD4), 1)) {
+            *reinterpret_cast<uint8_t*>(fallback + 0xD4) = 1;
+            return 1;
+        }
     }
     return 0;
 }
