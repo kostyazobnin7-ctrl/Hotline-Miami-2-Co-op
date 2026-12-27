@@ -65,21 +65,49 @@ static_assert(!hunt_swing_gate_warp(true, 0, kHuntCursorWaitMax), "cursor ok -> 
 static_assert(hunt_aim_cap(true) == 2, "guard pre-aim cap 2");
 static_assert(hunt_aim_cap(false) == 45, "regular hunt pre-aim cap 45");
 static_assert(kHuntAimCapGuard + kHuntAimCapNormal == 47, "pre-aim caps");
-// s351d moving-crawler gate: displaced 186 (101061 moved 7.5 px during the
-// pre-aim frames) waits for the cursor; static 186 (100945 moved 0 px) does not.
-static_assert(hunt_crawler_moving(2.6f), "2.6 px displacement starts the gate");
-static_assert(!hunt_crawler_moving(2.4f), "2.4 px displacement keeps the blind flow");
-static_assert(!hunt_crawler_moving(0.0f), "static 186 100945 stays blind");
-static_assert(hunt_crawler_gate_upkeep(7.9f), "below 10-2: warp back to 10");
-static_assert(!hunt_crawler_gate_upkeep(10.0f), "at standoff 10: hold");
-static_assert(hunt_crawler_gate_upkeep(12.1f), "above 10+2: follow the fleeing target");
-static_assert(hunt_crawler_gate_wait(10, 0), "fresh gate waits");
-static_assert(hunt_crawler_gate_wait(1, 319), "last frame within the ms budget waits");
-static_assert(!hunt_crawler_gate_wait(0, 100), "frames exhausted -> fallback");
-static_assert(!hunt_crawler_gate_wait(5, 320), "ms budget exhausted -> fallback");
-static_assert(kHuntCrawlerGateStandoff - kHuntCrawlerGateBand < 9.5f &&
-              kHuntCrawlerGateStandoff + kHuntCrawlerGateBand > 11.5f,
-              "gate hold band covers the 8-12 px swing window");
+// gate-v3 moving guard targets: displacement > 2.5 px from the hunt start
+// enables the lead/cursor gate; static targets (186 100945, 231 101178, 170
+// 100783 standing) stay on the blind flow.
+static_assert(hunt_target_moving(2.6f), "2.6 px displacement -> moving guard flow");
+static_assert(!hunt_target_moving(2.4f), "2.4 px displacement -> blind flow");
+static_assert(!hunt_target_moving(0.0f), "static 186 100945 stays blind");
+// Lead: standoff = D - 2*v_r (D=11 melee, 8 crawler), v_r + = away from player.
+// s349c Host 183 201225 fled 2.5 px/f: 13 -> 6 (swing lands ~11, not 17.6).
+static_assert(hunt_lead_standoff(183, 2.5f) > 5.9f && hunt_lead_standoff(183, 2.5f) < 6.1f,
+              "fleeing 183 lead standoff ~6");
+// s349c Client 170 200868 closed 2.8 px/f: 11 - 2*(-2.8) = 16.6 -> clamp 16.
+static_assert(hunt_lead_standoff(170, -2.8f) == 16.0f, "approaching 170 clamps to 16");
+// s351e f783 184 100947 moved 1.2-2.4 px/f away: 11 - 2*2.4 = 6.2.
+static_assert(hunt_lead_standoff(184, 2.4f) > 6.1f && hunt_lead_standoff(184, 2.4f) < 6.3f,
+              "184 lead standoff ~6.2");
+static_assert(hunt_lead_standoff(186, 1.5f) > 4.9f && hunt_lead_standoff(186, 1.5f) < 5.1f,
+              "186 fleeing lead standoff ~5");
+static_assert(hunt_lead_standoff(186, -1.5f) == 11.0f, "186 approaching lead standoff 11");
+static_assert(hunt_lead_standoff(186, 20.0f) >= 2.0f, "absurd radial speed clamps to min standoff");
+// Moving swing limit: 14.5 general, 13.5 for 184 (no confirmed hits > 13.9).
+static_assert(hunt_moving_max_swing_dist(184) == 13.5f, "184 moving swing cap 13.5");
+static_assert(hunt_moving_max_swing_dist(183) == 14.5f && hunt_moving_max_swing_dist(170) == 14.5f &&
+              hunt_moving_max_swing_dist(186) == 14.5f, "other moving guard caps 14.5");
+// Relaxed floor after backoff: guard melee 6.0 (s349c Client 200868 sat at
+// 8.3 px -> deadlock at 9.0), regular 9.0, crawler 5.0.
+static_assert(hunt_relaxed_floor(true, 170) == 6.0f, "guard relaxed floor 6.0");
+static_assert(hunt_relaxed_floor(true, 186) == 5.0f && hunt_relaxed_floor(false, 186) == 5.0f,
+              "crawler relaxed floor 5.0");
+static_assert(hunt_relaxed_floor(false, 183) == 9.0f, "regular relaxed floor 9.0");
+static_assert(kHuntGateFallbackFrames == 8, "cursor gate fallback after 8 frames");
+// Gate wait budget: fleeing/sideways targets get 8 frames; an approaching
+// target (radial_v < -0.5) gets only 2 frames - one servo injection + one
+// settle check, then the blind fallback (s349c Client 170 200868 closed
+// 2.8 px/f at dist 8.3: 8 wait frames = 22 px = dead, and a blind swing on
+// the servo frame itself = the cur-off-32.7 miss).
+static_assert(hunt_gate_wait_budget(2.5f, 8.0f) == 8, "fleeing keeps the 8-frame budget");
+static_assert(hunt_gate_wait_budget(0.0f, 10.0f) == 8, "sideways keeps the 8-frame budget");
+static_assert(hunt_gate_wait_budget(-0.4f, 10.0f) == 8, "slow approach keeps the 8-frame budget");
+static_assert(hunt_gate_wait_budget(-2.8f, 8.3f) == 2, "s349c 200868: 2-frame approach budget");
+static_assert(hunt_gate_wait_budget(-2.0f, 14.0f) == 2, "approach at 14 px: 1 servo + 1 settle");
+static_assert(hunt_gate_wait_budget(-6.0f, 15.0f) == 2, "fast approach: 2-frame budget");
+static_assert(kHuntGateApproachBudget == 2 && kHuntGateApproachBudget < kHuntGateFallbackFrames,
+              "approach budget shorter than the fleeing budget");
 
 int main() {
     bool ok = true;

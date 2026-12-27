@@ -98,32 +98,74 @@ inline constexpr int hunt_aim_cap(bool is_guard) {
     return is_guard ? kHuntAimCapGuard : kHuntAimCapNormal;
 }
 
-// Moving-crawler swing gate (s351d experiment): a stationary 186 (100945,
-// room 11) dies to a blind warp_cursor swing like any melee target (hits at
-// 10.0 with snapshot cursor 239 px off), but the crawling 186 (101061, room
-// 12) whiffed every swing thrown while it fled: 11.6-11.7 px (cursor 73-84 px
-// off) and 7.0-8.5 px (off 9.6-11.8); the only hits on the moving crawler
-// (s346 8.5 px, off 1.5) and the second-swing hit on 100781 (off 2.8) had
-// the snapshot cursor really on the target. Guard hunts on an obj=186 that
-// displaced more than kHuntCrawlerMoveDist from where the hunt first saw it:
-// hold ~10 px (standoff 10 +/- 2), call warp_cursor(tgt) + servo_aim_once
-// every frame, and click only when the fresh snapshot cursor is within
-// kHuntCursorTol of the target; after kHuntCrawlerGateFrames frames or
-// kHuntCrawlerGateMs ms fall back to the old blind flow.
-inline constexpr float kHuntCrawlerMoveDist = 2.5f;
-inline constexpr int kHuntCrawlerGateFrames = 10;
-inline constexpr uint32_t kHuntCrawlerGateMs = 320;
-inline constexpr float kHuntCrawlerGateStandoff = 10.0f;
-inline constexpr float kHuntCrawlerGateBand = 2.0f;
-inline constexpr bool hunt_crawler_moving(float moved_dist) {
-    return moved_dist > kHuntCrawlerMoveDist;
+// Moving-target guard flow (s349c/s351e; gate-v3). Stationary targets die to
+// the blind warp_cursor swing as before (100945 hit at 10.0 with the snapshot
+// cursor 239 px off). A guard hunt on a target that displaced more than
+// kHuntMoveDist from where the hunt first saw it failed three ways:
+//  - standoff 13 + 2 frames of target motion = swing at 14.9-17.6 px
+//    (s349c Host 183 201225 fleeing 2.5 px/f: 17.6/17.1 whiff; s351e f783 184
+//    100947 1.2-2.4 px/f: 14.9/16.0 whiff; hits are confirmed at <= 14.5 and
+//    for 184 only <= 13.9);
+//  - the blind warp_cursor swing relies on the OS cursor, which after a warp
+//    is 30-80 px off (s349c client 170 200868 swing at 11.0 with off 32.7;
+//    s351e off 80/83);
+//  - after a backoff the relaxed floor 9.0 deadlocked a target sitting at
+//    8.3 px (no swing, no second backoff -> player dead).
+// Fix: (1) lead the warp: standoff = D - kHuntLeadFrames * radial_speed, where
+// radial_speed is px/frame away from the player (+ away), clamped; the swing
+// then lands near D (melee 11, crawler 8). (2) Drop the cursor_snapped blind
+// frames for moving guard targets so servo_aim_once runs on every fresh
+// snapshot; click only when the snapshot cursor is on the target (hunt_tol),
+// and after kHuntGateFallbackFrames frames fall back to the blind click.
+// (3) Swing at dist <= per-object moving max (14.5; 13.5 for 184), otherwise
+// re-warp. (4) Guard relaxed floor 6.0 (melee) / 5.0 (crawler), still capped
+// at range; guard backoff is also allowed again below 5.0 px.
+inline constexpr float kHuntMoveDist = 2.5f;
+inline constexpr int kHuntGateFallbackFrames = 8;
+inline constexpr float kHuntLeadFrames = 2.0f;
+inline constexpr float kHuntLeadTargetDistMelee = 11.0f;
+inline constexpr float kHuntLeadTargetDistCrawler = 8.0f;
+inline constexpr float kHuntLeadMinStandoffMelee = 4.0f;
+inline constexpr float kHuntLeadMinStandoffCrawler = 2.0f;
+inline constexpr float kHuntLeadMaxStandoff = 16.0f;
+inline constexpr float kHuntLeadMaxRadialSpeed = 6.0f;
+inline constexpr float kHuntMovingMaxSwingDist = 14.5f;
+inline constexpr float kHuntMovingMaxSwingDist184 = 13.5f;
+
+inline constexpr bool hunt_target_moving(float moved_dist) {
+    return moved_dist > kHuntMoveDist;
 }
-inline constexpr bool hunt_crawler_gate_upkeep(float dist) {
-    return dist < kHuntCrawlerGateStandoff - kHuntCrawlerGateBand ||
-           dist > kHuntCrawlerGateStandoff + kHuntCrawlerGateBand;
+inline constexpr float hunt_moving_max_swing_dist(int object_index) {
+    return object_index == 184 ? kHuntMovingMaxSwingDist184 : kHuntMovingMaxSwingDist;
 }
-inline constexpr bool hunt_crawler_gate_wait(int frames_left, uint32_t elapsed_ms) {
-    return frames_left > 0 && elapsed_ms < kHuntCrawlerGateMs;
+inline constexpr float hunt_lead_standoff(int object_index, float radial_speed) {
+    float v = radial_speed;
+    if (v > kHuntLeadMaxRadialSpeed) v = kHuntLeadMaxRadialSpeed;
+    if (v < -kHuntLeadMaxRadialSpeed) v = -kHuntLeadMaxRadialSpeed;
+    const float target = object_index == 186 ? kHuntLeadTargetDistCrawler : kHuntLeadTargetDistMelee;
+    float s = target - kHuntLeadFrames * v;
+    const float lo = object_index == 186 ? kHuntLeadMinStandoffCrawler : kHuntLeadMinStandoffMelee;
+    if (s < lo) s = lo;
+    if (s > kHuntLeadMaxStandoff) s = kHuntLeadMaxStandoff;
+    return s;
+}
+inline constexpr float hunt_relaxed_floor(bool is_guard, int object_index) {
+    if (object_index == 186) return 5.0f;
+    return is_guard ? 6.0f : 9.0f;
+}
+// Cursor-gate wait budget: a target that is closing on the player (radial_v
+// < -0.5 px/frame; s349c client 170 200868 closed 2.8 px/f at dist 8.3 -> 8
+// frames = 22 px = dead, its swing window [9.4..14.5] is only ~2 frames wide)
+// gets only kHuntGateApproachBudget = 2 frames: one servo injection frame and
+// one settle check so the click can use a fresh snapshot cursor (the s349c
+// swing1 at 11.0 with cur off 32.7 was thrown blind because servo never ran
+// after the backoff); then fall back to the blind click. Fleeing and sideways
+// targets keep the full kHuntGateFallbackFrames budget.
+inline constexpr int kHuntGateApproachBudget = 2;
+inline constexpr int hunt_gate_wait_budget(float radial_v, float dist) {
+    (void)dist;
+    if (radial_v >= -0.5f) return kHuntGateFallbackFrames;
+    return kHuntGateApproachBudget;
 }
 
 } // namespace hm2coop::core
