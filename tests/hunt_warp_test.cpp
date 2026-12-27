@@ -27,6 +27,39 @@ static_assert(!hunt_may_rewarp(2), "snap window mid: no re-warp");
 static_assert(!hunt_may_rewarp(1), "last snap frame: no re-warp");
 static_assert(hunt_may_rewarp(0), "snap window over: warp allowed");
 static_assert(hunt_may_rewarp(-1), "defensive: negative means not snapped");
+// s344/s346/s348: melee swings whiff closer than ~9.5 px on moving targets;
+// hits are confirmed at 9.4-13.0. The hunt must back off (not click) instead.
+static_assert(hunt_swing_too_close(7.8f, 170), "s348: 7.8 px whiff");
+static_assert(hunt_swing_too_close(6.0f, 170), "s344 client: 6.0 px whiff");
+static_assert(hunt_swing_too_close(8.5f, 183), "s346: 8.5 px whiff");
+static_assert(!hunt_swing_too_close(9.5f, 170), "9.5 px is in the swing window");
+static_assert(hunt_swing_ok(9.4f, 18.0f, 184), "h947 hit at 9.4");
+static_assert(hunt_swing_ok(13.0f, 18.0f, 170), "h784 hit at 13.0");
+static_assert(!hunt_swing_ok(7.8f, 18.0f, 170), "7.8 must not click");
+static_assert(!hunt_swing_ok(19.0f, 18.0f, 170), "outside range must not click");
+static_assert(!hunt_needs_warp(7.8f, 18.0f, 10.0f) && hunt_swing_too_close(7.8f, 170),
+              "s348: too close without warp trigger -> forced backoff");
+static_assert(hunt_backoff_dist(170) == 13.0f && hunt_backoff_dist(184) == 13.0f, "melee backoff 13");
+static_assert(hunt_backoff_dist(186) == 10.0f, "crawler backoff 10");
+static_assert(hunt_swing_too_close(5.6f, 186), "s346: 186 whiff at 5.6");
+static_assert(!hunt_swing_too_close(6.5f, 186), "6.5 px is the 186 swing floor");
+static_assert(hunt_swing_ok(8.5f, 18.0f, 186), "s346: 186 hit at 8.5");
+static_assert(!hunt_swing_ok(4.0f, 18.0f, 186), "186 at standoff 4 is too close: back off to 10");
+// guard standoff 13 -> trigger 14.5 (warp when farther), 2 frames chase ~ 8.6-10.8.
+static_assert(hunt_warp_trigger(18.0f, 13.0f) == 14.5f, "guard standoff 13 trigger");
+// s348 swing gate: warp_cursor lives one frame and the engine recomputes the
+// world cursor from the screen cursor + camera; click only when the snapshot
+// cursor is really on the target (tol 6). Otherwise re-arm up to 2 frames.
+static_assert(hunt_cursor_on_target(true, 201.5f, 205.0f, 201.0f, 205.5f, kHuntCursorTol), "cursor in tol");
+static_assert(!hunt_cursor_on_target(true, 312.5f, 213.9f, 318.6f, 236.6f, kHuntCursorTol),
+              "s348: cursor 22.7 px off -> no swing");
+static_assert(!hunt_cursor_on_target(true, 95.5f, 303.3f, 187.0f, 262.0f, kHuntCursorTol),
+              "s346 101062: cursor 112 px off -> no swing");
+static_assert(!hunt_cursor_on_target(false, 0.0f, 0.0f, 0.0f, 0.0f, kHuntCursorTol), "no cursor -> no swing");
+static_assert(hunt_swing_gate_warp(false, 0, kHuntCursorWaitMax), "gate: first arm");
+static_assert(hunt_swing_gate_warp(false, 1, kHuntCursorWaitMax), "gate: second arm");
+static_assert(!hunt_swing_gate_warp(false, 2, kHuntCursorWaitMax), "gate: limit -> servo aim");
+static_assert(!hunt_swing_gate_warp(true, 0, kHuntCursorWaitMax), "cursor ok -> click");
 
 int main() {
     bool ok = true;

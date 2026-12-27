@@ -99,6 +99,7 @@ int g_hunt_left = 0, g_hunt_total = 0, g_hunt_max_swings = 1, g_hunt_swings = 0;
 int g_hunt_settle_need = 9, g_hunt_settle_left = 0, g_hunt_cooldown = 0;
 int g_hunt_verify_left = 0, g_hunt_aim_settle = 0, g_hunt_warps = 0, g_hunt_aim_wait = 0;
 int g_hunt_cursor_snapped = 0; // frames left to trust warp_cursor over the lagging QA snapshot cursor
+int g_hunt_backoffs = 0; // one-shot backoff per target approach (s344/s346/s348 too-close whiffs)
 int32_t g_hunt_swung_id = 0; // instance id of the target the last swing was aimed at
 int32_t g_hunt_lock_id = 0;  // wildcard hunts lock onto the first matching target until it leaves
 bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
@@ -126,6 +127,16 @@ int g_fa_guard_count = 0;
 // absorbed 10+ guard rounds with `hunt miss swings=2`, the markers expired).
 int32_t g_fa_guard_skip_id = 0;
 int g_fa_guard_skip_left = 0;
+// Guard alert zone (s347): a 170 runner just outside guard_radius is not
+// teleported to (that caused the s344 guard cascade at radius 200); instead the
+// execution is held for up to FA_ALERT_MAX frames so the runner enters
+// guard_radius and the normal guard hunt knocks it down.
+int32_t g_fa_alert_marker_id = 0;
+int g_fa_alert_left = 0;
+int32_t g_fa_alert_last_id = 0;
+float g_fa_alert_last_d = 0.0f;
+constexpr int FA_ALERT_MAX = 20;
+constexpr float FA_ALERT_PAD = 50.0f;
 
 // aimto / aimenemy state: closed-loop servo of the in-game aim cursor (obj=38).
 // The game applies raw mouse deltas with 1-2 frames of latency, so we inject one
@@ -418,6 +429,7 @@ void hunt_step() {
     if (!g_hunt_active) return;
     auto end_hunt = [&]() {
         g_hunt_active = false;
+        g_hunt_backoffs = 0;
         if (g_hunt_sub) {
             g_hunt_sub = false;
             if (g_hunt_last_miss) {
@@ -561,6 +573,7 @@ void hunt_step() {
         g_hunt_aim_settle = 0;
         g_hunt_aim_wait = 0;
         g_hunt_cursor_snapped = 4;
+        g_hunt_backoffs = 0;
         char b[256];
         std::snprintf(b, sizeof(b), "hunt warp=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f settle=%d ok=%d",
                       g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
@@ -568,12 +581,49 @@ void hunt_step() {
         qa_log(b);
         return;
     }
-    if (on_target && dist <= g_hunt_range && g_hunt_cooldown <= 0) {
+    if (g_hunt_cooldown <= 0 && g_hunt_backoffs < 1 && hunt_swing_too_close(dist, tgt.object_index)) {
+        // Too close: a melee swing whiffs under ~9.5 px on a moving target
+        // (s344 6.0, s346 5.6, s348 7.8; hits land at 9.4-13.0). The regular
+        // warp trigger does not fire here because the target is already
+        // inside it, so back off to a safe standoff and click next frame.
+        // Crawler 186 backs off to 10 px (confirmed hit at 8.5, whiff 5.6;
+        // 10 leaves room for its ~1.5 px/frame crawl).
+        float ux = snap.local_player.x - tgt.x;
+        float uy = snap.local_player.y - tgt.y;
+        const float ul = std::sqrt(ux * ux + uy * uy);
+        if (ul < 0.5f) { ux = 1.0f; uy = 0.0f; } else { ux /= ul; uy /= ul; }
+        const float back = hunt_backoff_dist(tgt.object_index);
+        const float nx = tgt.x + ux * back;
+        const float ny = tgt.y + uy * back;
+        const bool ok = game::warp_local_player(nx, ny);
+        game::warp_cursor(tgt.x, tgt.y);
+        ++g_hunt_warps;
+        g_hunt_cursor_snapped = 2;
+        g_hunt_aim_settle = 0;
+        ++g_hunt_backoffs;
+        char b[256];
+        std::snprintf(b, sizeof(b), "hunt backoff=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f ok=%d",
+                      g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
+                      ok ? 1 : 0);
+        qa_log(b);
+        return;
+    }
+    // Note: a swing gate on the current snapshot cursor (cx,cy) is WRONG: in
+    // the swing frame it is the cursor from before warp_cursor (1-2 frames of
+    // lag): 26/29 hits in s344/s346/s348 had cur_off 39-302 px (s346 231 hit
+    // with cur 86 px off). Do not gate on it here.
+    // One backoff is allowed per target approach; after it, 186 may click
+    // down to 5.0 px so a fast crawler cannot loop the backoff.
+    const bool swing_ready = on_target && g_hunt_cooldown <= 0 &&
+        (hunt_swing_ok(dist, g_hunt_range, tgt.object_index) ||
+         (g_hunt_backoffs > 0 && tgt.object_index == 186 && dist >= 5.0f));
+    if (swing_ready) {
         g_hunt_cursor_snapped = 0;
+        g_hunt_backoffs = 0;
         game::warp_cursor(tgt.x, tgt.y);
         ui::inject_raw_mouse_button(0, true);
         g_click_releases.push_back({0, 5, false, -1, -1});
-        g_hunt_cooldown = 16;
+        g_hunt_cooldown = g_hunt_sub ? 8 : 16;
         ++g_hunt_swings;
         g_hunt_swung_id = tgt.instance_id;
         char b[256];
@@ -616,6 +666,10 @@ void finishall_step() {
         if (g_fa_executed >= g_fa_rounds) { finish("rounds"); return; }
         g_fa_stage = 0;
         g_fa_timer = 10;
+        g_fa_alert_marker_id = 0;
+        g_fa_alert_left = 0;
+        g_fa_alert_last_id = 0;
+        g_fa_alert_last_d = 0.0f;
     };
     if (g_fa_stage == 5) {
         // EXEC: player hidden while the Space actor plays; tap LMB on the actor.
@@ -765,19 +819,28 @@ void finishall_step() {
                 g_hunt_range = 18.0f; g_hunt_total = 200; g_hunt_max_swings = 2;
                 // Guard strikes always land on the player's side and swing on
                 // the 2nd frame after the warp:
-                //  - standoff 10 px for melee 170/183/184 (4 px only for the
-                //    fleeing crawler 186, which corners at the wall);
+                //  - standoff 10 was too close for a melee 170/183 that is
+                //    already running at the player: 2 frames of settle land the
+                //    swing at dist 5.6-8.5, and moving melee targets are only
+                //    hit at dist >= 9.4 (s344 client 101058 6.0; s346 186 5.6
+                //    and 101062 8.5; s348 100781 7.8 - all misses, player dead
+                //    in the verify window). 13 px is a confirmed hit (h784,
+                //    201206) and leaves ~8.6-10.8 px after two frames of chase
+                //    (hunt_swing_too_close backs off to 13 for the rest).
+                //    186 stays at 4 px (fleeing crawler that corners at the
+                //    wall, hits at 4-8.5 px);
                 //  - backstab (beyond) is wrong for a guard: a 170 running at
                 //    the player runs straight into the landing spot (s323:
                 //    201049 at 3 px, swing lost; s324: 100784 at 6.7 px, the
                 //    guard's swing missed and the player died on frame 11);
                 //  - settle=1: the swing must beat the target's own hit
                 //    (186 proved it: hit on the 2nd frame, dist 4-5.5).
-                g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 10.0f;
+                g_hunt_tol = 5.0f; g_hunt_standoff = (tobj == 186) ? 4.0f : 13.0f;
                 g_hunt_settle_need = 1;
                 g_hunt_left = 200; g_hunt_swings = 0; g_hunt_settle_left = 0; g_hunt_cooldown = 0;
                 g_hunt_verify_left = 0; g_hunt_aim_settle = 0; g_hunt_warps = 0; g_hunt_aim_wait = 0;
                 g_hunt_cursor_snapped = 0;
+                g_hunt_backoffs = 0;
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
                 g_hunt_beyond = false;
@@ -789,6 +852,47 @@ void finishall_step() {
                 std::snprintf(b, sizeof(b), "finishall guard=%d round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) marker=(%.1f,%.1f) dist=%.1f",
                               g_fa_guard_count, g_fa_executed + 1, tobj, tid, tx, ty, m.x, m.y, std::sqrt(best));
                 qa_log(b);
+                return;
+            }
+        }
+        // Alert zone: hold the execution while a 170 runner is already closing
+        // on guard_radius from outside (s347: 100784 at ~130 px stood still till
+        // the warp, then reached the marker in 0.75 s and killed the player on
+        // round=2). Only 170 is considered: the static 183/184/186/231 do not
+        // close 100+ px in one execution. A standing 170 does not spend the
+        // wait budget: after the warp the pre-space check catches it closing.
+        if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12 && g_fa_alert_left < FA_ALERT_MAX) {
+            if (m.instance_id != g_fa_alert_marker_id) {
+                g_fa_alert_marker_id = m.instance_id;
+                g_fa_alert_left = 0;
+                g_fa_alert_last_id = 0;
+                g_fa_alert_last_d = 0.0f;
+            }
+            const float ar = g_fa_guard_radius + FA_ALERT_PAD;
+            const float gr2 = g_fa_guard_radius * g_fa_guard_radius;
+            int32_t aid = 0, aobj = 0;
+            float ax = 0.0f, ay = 0.0f, ad2 = ar * ar;
+            for (const auto& e : game::read_world_enemies()) {
+                if (e.object_index != 170) continue;
+                const float dx = e.x - m.x, dy = e.y - m.y;
+                const float d2m = dx * dx + dy * dy;
+                const float px = e.x - snap.local_player.x, py = e.y - snap.local_player.y;
+                const float d2p = px * px + py * py;
+                const float d2 = (d2m < d2p) ? d2m : d2p;
+                if (d2 > gr2 && d2 < ad2) { ad2 = d2; aid = e.instance_id; aobj = e.object_index; ax = e.x; ay = e.y; }
+            }
+            const float ad = (aid != 0) ? std::sqrt(ad2) : 0.0f;
+            const bool closing = (aid != 0 && aid == g_fa_alert_last_id && ad < g_fa_alert_last_d - 0.2f);
+            g_fa_alert_last_id = aid;
+            g_fa_alert_last_d = ad;
+            if (closing) {
+                ++g_fa_alert_left;
+                if (g_fa_alert_left == 1 || g_fa_alert_left % 5 == 0) {
+                    char b[240];
+                    std::snprintf(b, sizeof(b), "finishall hold round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) marker=(%.1f,%.1f) dist=%.1f wait=%d",
+                                  g_fa_executed + 1, aobj, aid, ax, ay, m.x, m.y, ad, g_fa_alert_left);
+                    qa_log(b);
+                }
                 return;
             }
         }
@@ -842,6 +946,8 @@ void finishall_step() {
         // (s330) would bounce a threat at 110-120 px between CHECK and here
         // forever (CHECK only takes <= guard_radius, guard_count never grows).
         if (g_fa_guard_radius > 0.0f && g_fa_guard_count < 12) {
+            const float ar = g_fa_guard_radius + FA_ALERT_PAD;
+            const float gr2 = g_fa_guard_radius * g_fa_guard_radius;
             for (const auto& e : game::read_world_enemies()) {
                 if (e.object_index == 229 || e.object_index == 230) {
                     const float sx = e.x - g_fa_marker_x, sy = e.y - g_fa_marker_y;
@@ -852,11 +958,23 @@ void finishall_step() {
                     if (game::find_nearest_active(80, -100, e.x, e.y, mm, 64.0f, 0)) continue;
                 }
                 const float dx = e.x - g_fa_marker_x, dy = e.y - g_fa_marker_y;
-                if (dx * dx + dy * dy <= g_fa_guard_radius * g_fa_guard_radius) {
+                const float d2 = dx * dx + dy * dy;
+                if (d2 <= gr2) {
                     char b[224];
                     std::snprintf(b, sizeof(b), "finishall pre-space guard round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f",
                                   g_fa_executed + 1, e.object_index, e.instance_id, e.x, e.y,
                                   std::sqrt(dx * dx + dy * dy));
+                    qa_log(b);
+                    g_fa_stage = 1;
+                    return;
+                }
+                const float dd = std::sqrt(d2);
+                if (e.object_index == 170 && d2 <= ar * ar && g_fa_alert_left < FA_ALERT_MAX &&
+                    g_fa_marker_id == g_fa_alert_marker_id &&
+                    e.instance_id == g_fa_alert_last_id && dd < g_fa_alert_last_d - 0.2f) {
+                    char b[224];
+                    std::snprintf(b, sizeof(b), "finishall pre-space hold round=%d threat(obj=%d,id=%d) pos=(%.1f,%.1f) dist=%.1f",
+                                  g_fa_executed + 1, e.object_index, e.instance_id, e.x, e.y, std::sqrt(d2));
                     qa_log(b);
                     g_fa_stage = 1;
                     return;
@@ -1173,6 +1291,7 @@ void run_script_tick(int frame_counter) {
             g_hunt_warps = 0;
             g_hunt_aim_wait = 0;
             g_hunt_cursor_snapped = 0;
+            g_hunt_backoffs = 0;
             g_hunt_swung_id = 0;
             g_hunt_lock_id = 0;
             g_hunt_beyond = false;
@@ -1216,6 +1335,8 @@ void run_script_tick(int frame_counter) {
             g_fa_guard_count = 0;
             g_fa_guard_skip_id = 0;
             g_fa_guard_skip_left = 0;
+            g_fa_alert_marker_id = 0;
+            g_fa_alert_left = 0;
             g_fa_active = true;
             {
                 char b[256];
