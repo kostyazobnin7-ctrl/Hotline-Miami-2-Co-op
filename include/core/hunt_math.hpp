@@ -205,10 +205,17 @@ inline constexpr float hunt_lead_standoff(int object_index, float radial_speed) 
     if (v < -kHuntLeadMaxRadialSpeed) v = -kHuntLeadMaxRadialSpeed;
     if (object_index == 186) {
         // settle 1: standoff such that the hit frame (standoff + 3v) lands at
-        // kHuntLeadTargetDistCrawler = 7.5.
+        // kHuntLeadTargetDistCrawler = 7.5. Approach cap: the click frame (F+2)
+        // is standoff + 2v and must stay <= kHuntMovingMaxSwingDistCrawler, or
+        // need_warp re-fires every 2 frames with no click (v in (-1, -0.5):
+        // v=-0.6 -> S=9.2 -> click 8.0, hit-frame 7.4; s351g 186 fled +1.5 is
+        // unaffected: cap 5 > clamp 3.6).
+        float hi = kHuntLeadMaxStandoffCrawler;
+        const float cap = kHuntMovingMaxSwingDistCrawler - kHuntLeadFrames * v;
+        if (cap < hi) hi = cap;
         float s = kHuntLeadTargetDistCrawler - kHuntLeadCrawlerFrames * v;
+        if (s > hi) s = hi;
         if (s < kHuntLeadMinStandoffCrawler) s = kHuntLeadMinStandoffCrawler;
-        if (s > kHuntLeadMaxStandoffCrawler) s = kHuntLeadMaxStandoffCrawler;
         return s;
     }
     if (object_index == 184) {

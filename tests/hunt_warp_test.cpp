@@ -155,6 +155,34 @@ static_assert(hunt_lead_standoff(186, 0.0f) == 7.5f, "186 sideways -> 7.5");
 static_assert(hunt_lead_standoff(186, -1.0f) == 10.0f, "186 approach -1 -> 10");
 static_assert(hunt_lead_standoff(186, -1.5f) == 10.0f, "186 approach -1.5 clamps to 10");
 static_assert(hunt_lead_standoff(186, -3.0f) == 10.0f, "186 approach -3 clamps to 10");
+// @7 review abf9eef: 186 approach v in (-1, -0.5) must cap the standoff so the
+// click frame (F+2 = S + 2v) stays <= gate max 8.0, else need_warp loops.
+// v=-0.6 -> S 9.2 -> click 8.0, hit-frame 7.4; v=-0.8 -> S 9.6 -> click 8.0.
+static_assert(hunt_lead_standoff(186, -0.6f) > 9.19f && hunt_lead_standoff(186, -0.6f) < 9.21f,
+              "186 approach -0.6 -> standoff 9.2 (click cap)");
+static_assert(hunt_lead_standoff(186, -0.6f) + 2.0f * (-0.6f) > 7.99f &&
+              hunt_lead_standoff(186, -0.6f) + 2.0f * (-0.6f) < 8.01f,
+              "186 approach -0.6 click frame 8.0");
+static_assert(hunt_lead_standoff(186, -0.6f) + 3.0f * (-0.6f) > 7.39f &&
+              hunt_lead_standoff(186, -0.6f) + 3.0f * (-0.6f) < 7.41f,
+              "186 approach -0.6 hit-frame 7.4");
+static_assert(hunt_lead_standoff(186, -0.5f) + 2.0f * (-0.5f) <= 8.01f &&
+              hunt_lead_standoff(186, -0.5f) + 2.0f * (-0.5f) > 7.9f,
+              "186 at approach threshold -0.5 clicks at 8.0");
+static_assert(hunt_lead_standoff(186, -0.8f) + 2.0f * (-0.8f) <= 8.01f &&
+              hunt_lead_standoff(186, -0.8f) + 2.0f * (-0.8f) > 7.99f,
+              "186 approach -0.8 click frame 8.0");
+static_assert(hunt_lead_standoff(186, -1.0f) + 2.0f * (-1.0f) <= 8.01f &&
+              hunt_lead_standoff(186, -1.0f) + 2.0f * (-1.0f) > 7.99f,
+              "186 approach -1 click frame 8.0 (standoff 10)");
+static_assert(hunt_lead_standoff(186, -0.99f) + 2.0f * (-0.99f) <= 8.01f,
+              "186 approach -0.99 click frame 8.0");
+static_assert(hunt_lead_standoff(186, -0.51f) + 2.0f * (-0.51f) <= 8.01f,
+              "186 approach -0.51 click frame 8.0");
+static_assert(hunt_lead_standoff(186, -1.2f) + 2.0f * (-1.2f) <= 8.01f &&
+              hunt_lead_standoff(186, -1.2f) == 10.0f,
+              "186 approach -1.2 standoff 10, click <= 8.0");
+static_assert(hunt_lead_standoff(186, 2.4f) == 3.6f, "186 fleeing 2.4 unaffected by click cap");
 static_assert(hunt_lead_standoff(186, 20.0f) == 3.6f, "absurd radial speed clamps to min standoff 3.6");
 // 186 hit-frame distance = click + radial_v must stay in [6.5, 8.15].
 // v=+1.5 standoff 3.6 -> click 6.6 -> hit-frame 8.1 passes; 7.0 -> 8.5 fails.
