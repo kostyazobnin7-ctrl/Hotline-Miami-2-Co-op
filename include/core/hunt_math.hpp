@@ -98,7 +98,7 @@ inline constexpr int hunt_aim_cap(bool is_guard) {
     return is_guard ? kHuntAimCapGuard : kHuntAimCapNormal;
 }
 
-// Moving-target guard flow (s349c/s351e; gate-v3). Stationary targets die to
+// Moving-target guard flow (s351f/s349d; gate-v4). Stationary targets die to
 // the blind warp_cursor swing as before (100945 hit at 10.0 with the snapshot
 // cursor 239 px off). A guard hunt on a target that displaced more than
 // kHuntMoveDist from where the hunt first saw it failed three ways:
@@ -111,61 +111,82 @@ inline constexpr int hunt_aim_cap(bool is_guard) {
 //    s351e off 80/83);
 //  - after a backoff the relaxed floor 9.0 deadlocked a target sitting at
 //    8.3 px (no swing, no second backoff -> player dead).
-// Fix: (1) lead the warp: standoff = D - kHuntLeadFrames * radial_speed, where
-// radial_speed is px/frame away from the player (+ away), clamped; the swing
-// then lands near D (melee 11, crawler 8). (2) Drop the cursor_snapped blind
-// frames for moving guard targets so servo_aim_once runs on every fresh
-// snapshot; click only when the snapshot cursor is on the target (hunt_tol),
-// and after kHuntGateFallbackFrames frames fall back to the blind click.
-// (3) Swing at dist <= per-object moving max (14.5; 13.5 for 184), otherwise
-// re-warp. (4) Guard relaxed floor 6.0 (melee) / 5.0 (crawler), still capped
-// at range; guard backoff is also allowed again below 5.0 px.
+// gate-v4: (1) lead the warp: standoff = D - kHuntLeadFrames * radial_speed
+// (D melee 11 / crawler 7, max 20 / 10); (2) post-swing grace: a hit lands on
+// the next game frame, a backoff/warp issued before that cancels the pending
+// hit (s351f 101058 swing off 2.8 dist 11.5 killed by backoff 1 frame later);
+// (3) approaching targets (radial_v < -0.5) get NO cursor wait and NO servo
+// raw-move inject: blind warp_cursor+click on the first dist_ok frame, warp
+// settle 0 (F warp -> F+1 click ~14 px -> F+2 hit ~11 px; s349d client 101058
+// v=-3 was dead 2 frames after a settle-1 warp), backoff distance 14+|v|;
+// (4) fleeing/sideways gate targets wait for the fresh snapshot cursor up to
+// kHuntGateFallbackFrames then fall back to the blind click; (5) moving gate
+// targets swing only in hunt_swing_ok (no relaxed floor) and at dist <=
+// per-object moving max (14.5; 184 13.5; 186 8.0); (6) backoffs are not reset
+// by a swing, at most 2 per hunt.
 inline constexpr float kHuntMoveDist = 2.5f;
 inline constexpr int kHuntGateFallbackFrames = 8;
+inline constexpr int kHuntPostSwingGrace = 2;
 inline constexpr float kHuntLeadFrames = 2.0f;
 inline constexpr float kHuntLeadTargetDistMelee = 11.0f;
-inline constexpr float kHuntLeadTargetDistCrawler = 8.0f;
+inline constexpr float kHuntLeadTargetDistCrawler = 7.0f;
 inline constexpr float kHuntLeadMinStandoffMelee = 4.0f;
 inline constexpr float kHuntLeadMinStandoffCrawler = 2.0f;
-inline constexpr float kHuntLeadMaxStandoff = 16.0f;
+inline constexpr float kHuntLeadMaxStandoff = 20.0f;
+inline constexpr float kHuntLeadMaxStandoffCrawler = 10.0f;
 inline constexpr float kHuntLeadMaxRadialSpeed = 6.0f;
 inline constexpr float kHuntMovingMaxSwingDist = 14.5f;
 inline constexpr float kHuntMovingMaxSwingDist184 = 13.5f;
+inline constexpr float kHuntMovingMaxSwingDistCrawler = 8.0f;
+inline constexpr float kHuntApproachV = -0.5f;
+inline constexpr float kHuntBackoffApproachBase = 14.0f;
+inline constexpr float kHuntBackoffApproachMax = 22.0f;
 
 inline constexpr bool hunt_target_moving(float moved_dist) {
     return moved_dist > kHuntMoveDist;
 }
+inline constexpr bool hunt_is_approach(float radial_v) {
+    return radial_v < kHuntApproachV;
+}
 inline constexpr float hunt_moving_max_swing_dist(int object_index) {
+    if (object_index == 186) return kHuntMovingMaxSwingDistCrawler;
     return object_index == 184 ? kHuntMovingMaxSwingDist184 : kHuntMovingMaxSwingDist;
 }
 inline constexpr float hunt_lead_standoff(int object_index, float radial_speed) {
     float v = radial_speed;
     if (v > kHuntLeadMaxRadialSpeed) v = kHuntLeadMaxRadialSpeed;
     if (v < -kHuntLeadMaxRadialSpeed) v = -kHuntLeadMaxRadialSpeed;
-    const float target = object_index == 186 ? kHuntLeadTargetDistCrawler : kHuntLeadTargetDistMelee;
+    const bool crawler = object_index == 186;
+    const float target = crawler ? kHuntLeadTargetDistCrawler : kHuntLeadTargetDistMelee;
+    const float hi = crawler ? kHuntLeadMaxStandoffCrawler : kHuntLeadMaxStandoff;
+    const float lo = crawler ? kHuntLeadMinStandoffCrawler : kHuntLeadMinStandoffMelee;
     float s = target - kHuntLeadFrames * v;
-    const float lo = object_index == 186 ? kHuntLeadMinStandoffCrawler : kHuntLeadMinStandoffMelee;
     if (s < lo) s = lo;
-    if (s > kHuntLeadMaxStandoff) s = kHuntLeadMaxStandoff;
+    if (s > hi) s = hi;
     return s;
 }
 inline constexpr float hunt_relaxed_floor(bool is_guard, int object_index) {
     if (object_index == 186) return 5.0f;
     return is_guard ? 6.0f : 9.0f;
 }
-// Cursor-gate wait budget: a target that is closing on the player (radial_v
-// < -0.5 px/frame; s349c client 170 200868 closed 2.8 px/f at dist 8.3 -> 8
-// frames = 22 px = dead, its swing window [9.4..14.5] is only ~2 frames wide)
-// gets only kHuntGateApproachBudget = 2 frames: one servo injection frame and
-// one settle check so the click can use a fresh snapshot cursor (the s349c
-// swing1 at 11.0 with cur off 32.7 was thrown blind because servo never ran
-// after the backoff); then fall back to the blind click. Fleeing and sideways
-// targets keep the full kHuntGateFallbackFrames budget.
-inline constexpr int kHuntGateApproachBudget = 2;
+// Backoff distance: the static value, extended for an approaching moving melee
+// target to 14+|v| (capped at 22) so the next frame starts ~14 px out, not 8.
+inline constexpr float hunt_backoff_dist_for(int object_index, float radial_v, bool moving) {
+    const float base = hunt_backoff_dist(object_index);
+    if (!moving || object_index == 186 || radial_v >= kHuntApproachV) return base;
+    float a = kHuntBackoffApproachBase - radial_v;
+    if (a > kHuntBackoffApproachMax) a = kHuntBackoffApproachMax;
+    return a > base ? a : base;
+}
+// Cursor-gate wait budget: approaching targets (radial_v < -0.5) get 0 wait
+// frames (blind click on the first dist_ok frame; s349d Host 200653 v=-3 lost
+// its 9.5 px window to wait=1, s349d client 101058 was dead on the wait=1
+// frame); fleeing/sideways targets keep kHuntGateFallbackFrames, then fall
+// back to the blind click.
 inline constexpr int hunt_gate_wait_budget(float radial_v, float dist) {
     (void)dist;
-    if (radial_v >= -0.5f) return kHuntGateFallbackFrames;
-    return kHuntGateApproachBudget;
+    if (radial_v < kHuntApproachV) return 0;
+    return kHuntGateFallbackFrames;
 }
 
 } // namespace hm2coop::core

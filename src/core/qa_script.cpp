@@ -99,7 +99,8 @@ int g_hunt_left = 0, g_hunt_total = 0, g_hunt_max_swings = 1, g_hunt_swings = 0;
 int g_hunt_settle_need = 9, g_hunt_settle_left = 0, g_hunt_cooldown = 0;
 int g_hunt_verify_left = 0, g_hunt_aim_settle = 0, g_hunt_warps = 0, g_hunt_aim_wait = 0;
 int g_hunt_cursor_snapped = 0; // frames left to trust warp_cursor over the lagging QA snapshot cursor
-int g_hunt_backoffs = 0; // one-shot backoff per target approach (s344/s346/s348 too-close whiffs)
+int g_hunt_backoffs = 0; // backoff budget per hunt (max 2; not reset by a swing)
+int g_hunt_post_swing = 0; // post-swing grace frames (a hit lands on the next game frame)
 int32_t g_hunt_swung_id = 0; // instance id of the target the last swing was aimed at
 int32_t g_hunt_lock_id = 0;  // wildcard hunts lock onto the first matching target until it leaves
 bool g_hunt_sub = false;     // hunt launched by finishall as a guard strike (no g_pc advance)
@@ -461,6 +462,7 @@ void hunt_step() {
         g_hunt_prev_snap = 0;
         g_hunt_radial_v = 0.0f;
         g_hunt_gate_used = 0;
+        g_hunt_post_swing = 0;
         if (g_hunt_sub) {
             g_hunt_sub = false;
             if (g_hunt_last_miss) {
@@ -579,34 +581,26 @@ void hunt_step() {
     }
     const float cx = snap.cursor_found ? snap.cursor_x : snap.local_player.x + 64.0f;
     const float cy = snap.cursor_found ? snap.cursor_y : snap.local_player.y;
-    bool on_target = false;
-    if (g_hunt_cursor_snapped > 0) {
-        // warp_cursor() put the cursor exactly on the target; the QA snapshot
-        // cursor lags behind, so do not let servo_aim_once misread it (s322:
-        // 186 outran the stale on_target check for 12 frames and killed us).
-        --g_hunt_cursor_snapped;
-        on_target = true;
-    } else if (g_hunt_aim_settle > 0) {
-        --g_hunt_aim_settle;
-        on_target = (std::fabs(tgt.x - cx) <= g_hunt_tol && std::fabs(tgt.y - cy) <= g_hunt_tol);
-    } else {
-        float err = 0.0f;
-        on_target = servo_aim_once(snap, tgt.x, tgt.y, g_hunt_tol, err);
-        if (!on_target) g_hunt_aim_settle = 1;
-    }
     const float ddx = tgt.x - snap.local_player.x;
     const float ddy = tgt.y - snap.local_player.y;
     const float dist = std::sqrt(ddx * ddx + ddy * ddy);
-    // Moving-target tracker (gate-v3, s351f): displacement from the first
-    // position the hunt saw (any obj) enables the guard lead/cursor gate;
-    // radial speed (px/frame, + = away from the player) feeds the lead.
+    // Moving-target tracker (gate-v4, s351g): displacement from the first
+    // position the hunt saw (any obj) enables the guard lead flow; radial
+    // speed (px/frame, + = away from the player) feeds the lead and selects
+    // the blind path for approaching targets.
     if (!g_hunt_first_seen) {
         g_hunt_first_seen = true;
         g_hunt_first_tx = tgt.x;
         g_hunt_first_ty = tgt.y;
     } else if (!g_hunt_moving) {
         const float mdx = tgt.x - g_hunt_first_tx, mdy = tgt.y - g_hunt_first_ty;
-        if (hunt_target_moving(std::sqrt(mdx * mdx + mdy * mdy))) g_hunt_moving = true;
+        if (hunt_target_moving(std::sqrt(mdx * mdx + mdy * mdy))) {
+            g_hunt_moving = true;
+            // The warp that ran while it still looked static set snapped=4
+            // (s349d client 186 101061: blind swing at 7.0, off 64.9). Once
+            // moving, the cursor is judged fresh.
+            g_hunt_cursor_snapped = 0;
+        }
     }
     if (g_hunt_prev_valid) {
         const uint32_t ps = (snap.seq >= g_hunt_prev_snap) ? snap.seq - g_hunt_prev_snap : 0;
@@ -619,6 +613,47 @@ void hunt_step() {
     g_hunt_prev_tx = tgt.x;
     g_hunt_prev_ty = tgt.y;
     g_hunt_prev_snap = snap.seq;
+    if (g_hunt_post_swing > 0) {
+        // Post-swing grace: the hit lands on the next game frame; a backoff or
+        // re-warp before that cancels the pending hit (s351f 101058 swing
+        // dist 11.5 off 2.8 -> backoff 1 frame later -> whiff). The target-gone
+        // check at the top of the next step still reports "hunt done hit=1".
+        // No servo inject here either: the snapshot cursor is not driving
+        // this swing.
+        --g_hunt_post_swing;
+        return;
+    }
+    // Moving guard targets (gate-v4; see hunt_math.hpp): lead the warp by the
+    // radial speed; approaching targets click blind on the first dist_ok frame
+    // (no cursor wait, no servo raw-move inject: s349d Host 200653 and client
+    // 101058 died on the wait frame), fleeing/sideways ones wait for the fresh
+    // snapshot cursor and fall back to the blind click.
+    const bool gate_tgt = g_hunt_sub && g_hunt_moving;
+    const bool gate_approach = gate_tgt && hunt_is_approach(g_hunt_radial_v);
+    const float gate_max_dist = hunt_moving_max_swing_dist(tgt.object_index);
+    bool on_target = false;
+    bool blind_now = false;
+    if (gate_approach) {
+        // Blind: warp_cursor(tgt) + click in the same frame; servo_aim_once is
+        // not called (its raw-move inject on the click frame was the off<=5
+        // whiff class) and cursor_snapped is not needed.
+        on_target = true;
+        blind_now = true;
+    } else if (g_hunt_cursor_snapped > 0) {
+        // warp_cursor() put the cursor exactly on the target; the QA snapshot
+        // cursor lags behind, so do not let servo_aim_once misread it (s322:
+        // 186 outran the stale on_target check for 12 frames and killed us).
+        --g_hunt_cursor_snapped;
+        on_target = true;
+        blind_now = true;
+    } else if (g_hunt_aim_settle > 0) {
+        --g_hunt_aim_settle;
+        on_target = (std::fabs(tgt.x - cx) <= g_hunt_tol && std::fabs(tgt.y - cy) <= g_hunt_tol);
+    } else {
+        float err = 0.0f;
+        on_target = servo_aim_once(snap, tgt.x, tgt.y, g_hunt_tol, err);
+        if (!on_target) g_hunt_aim_settle = 1;
+    }
     if (g_hunt_settle_left > 0) {
         --g_hunt_settle_left;
         if (elapsed == 1 || elapsed % 8 == 0) {
@@ -630,13 +665,6 @@ void hunt_step() {
         }
         return;
     }
-    // Moving guard targets (gate-v3; see hunt_math.hpp): lead the warp by the
-    // radial speed, keep servo_aim_once running on fresh snapshots (no blind
-    // cursor_snapped frames), swing only with the fresh cursor on the target
-    // and dist <= per-object moving limit, else re-warp. Up to
-    // kHuntGateFallbackFrames wait frames, then fall back to the blind click.
-    const bool gate_tgt = g_hunt_sub && g_hunt_moving;
-    const float gate_max_dist = hunt_moving_max_swing_dist(tgt.object_index);
     // Do not warp again while the cursor is still snapped onto the target from
     // the previous warp (g_hunt_cursor_snapped > 0): the settle is already
     // running and the swing fires on settle+1. Without this guard a fast target
@@ -653,7 +681,10 @@ void hunt_step() {
         // at 85 px, 142 px/s, spent 30 frames here, never warped and died;
         // guard=1 burned 45 frames while the 170 closed in). warp_cursor on
         // the warp frame lands the hit without pre-aim (backoff branch).
-        if (!on_target && g_hunt_aim_wait < hunt_aim_cap(g_hunt_sub)) {
+        // Moving guard targets skip the pre-aim wait entirely (gate-v4): the
+        // lead was computed for the current radial speed, 2 extra frames make
+        // it stale (s351f 101058 warp1 waited 2 frames before teleporting).
+        if (!gate_tgt && !on_target && g_hunt_aim_wait < hunt_aim_cap(g_hunt_sub)) {
             ++g_hunt_aim_wait;
             return;
         }
@@ -675,18 +706,25 @@ void hunt_step() {
         ++g_hunt_warps;
         // The crawler 186 shoots back within ~5 frames of a close warp (s320:
         // warp2 at frame 64, player_dead at frame 69 before the 9-frame settle
-        // ended). Swing on the first frame after the warp for it.
-        const int settle = (tgt.object_index == 186 && g_hunt_settle_need > 1) ? 1 : g_hunt_settle_need;
+        // ended), and 186 always keeps settle 1 while moving. An approaching
+        // gate melee target (radial_v < -0.5) settles 0: warp at F, blind click
+        // at F+1 (~13-14 px), hit at F+2 (~10-11 px). With settle 1 the click
+        // lands at F+2 at ~10 and the hit frame at ~7 (whiff; s349d Host 200653
+        // 9.5 -> 6.7, client 101058 10.0 -> dead one frame later).
+        int settle = g_hunt_settle_need;
+        if (tgt.object_index == 186 && g_hunt_settle_need > 1) settle = 1;
+        if (gate_approach && tgt.object_index != 186) settle = 0;
         g_hunt_settle_left = settle;
         g_hunt_aim_settle = 0;
         g_hunt_aim_wait = 0;
         // Moving guard targets: do not force on_target through the blind
         // cursor_snapped window (the OS cursor is 30-80 px off after the warp);
         // servo_aim_once on the fresh snapshots drives the cursor onto the
-        // target and the swing waits for on_target.
+        // target and the swing waits for on_target. Approaching ones go blind
+        // (gate_approach), so the flag is irrelevant for them.
         g_hunt_cursor_snapped = gate_tgt ? 0 : 4;
         g_hunt_gate_used = 0;
-        g_hunt_backoffs = 0;
+        // g_hunt_backoffs is a per-hunt budget (max 2) and is not reset here.
         char b[256];
         std::snprintf(b, sizeof(b), "hunt warp=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f settle=%d ok=%d",
                       g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
@@ -694,20 +732,26 @@ void hunt_step() {
         qa_log(b);
         return;
     }
-    if (hunt_swing_too_close(dist, tgt.object_index) &&
+    const bool too_close = hunt_swing_too_close(dist, tgt.object_index);
+    const bool backoff_allowed = too_close &&
         (g_hunt_backoffs < 1 ||
-         (g_hunt_backoffs < 2 && g_hunt_sub && dist < hunt_relaxed_floor(true, tgt.object_index)))) {
-        // Too close: a melee swing whiffs under ~9.5 px on a moving target
-        // (s344 6.0, s346 5.6, s348 7.8; hits land at 9.4-13.0). The regular
-        // warp trigger does not fire here because the target is already
-        // inside it, so back off to a safe standoff and click next frame.
-        // Crawler 186 backs off to 10 px (confirmed hit at 8.5, whiff 5.6;
-        // 10 leaves room for its ~1.5 px/frame crawl).
+         (g_hunt_backoffs < 2 &&
+          (gate_tgt || (g_hunt_sub && dist < hunt_relaxed_floor(true, tgt.object_index)))));
+    if (backoff_allowed) {
+        // Too close: a melee swing whiffs under ~9.4 px on a moving target
+        // (s344 6.0, s346 5.6, s348 7.8, s349d 8.2; hits land at 9.4-13.0).
+        // The regular warp trigger does not fire here because the target is
+        // already inside it, so back off to a safe standoff and click next
+        // frame. An approaching moving target backs off to 14+|v| (cap 22):
+        // s349d Host 200653 backed off to 14 at v=-2.7 and was at 5.7-5.8 on
+        // the next frames; at 17 the next frame starts ~14 px out. Crawler
+        // 186 backs off to 10 px (confirmed hit at 8.5, whiff 5.6; 10 leaves
+        // room for its ~1.5 px/frame crawl).
         float ux = snap.local_player.x - tgt.x;
         float uy = snap.local_player.y - tgt.y;
         const float ul = std::sqrt(ux * ux + uy * uy);
         if (ul < 0.5f) { ux = 1.0f; uy = 0.0f; } else { ux /= ul; uy /= ul; }
-        const float back = hunt_backoff_dist(tgt.object_index);
+        const float back = hunt_backoff_dist_for(tgt.object_index, g_hunt_radial_v, gate_tgt);
         const float nx = tgt.x + ux * back;
         const float ny = tgt.y + uy * back;
         const bool ok = game::warp_local_player(nx, ny);
@@ -719,9 +763,9 @@ void hunt_step() {
         g_hunt_gate_used = 0;
         ++g_hunt_backoffs;
         char b[256];
-        std::snprintf(b, sizeof(b), "hunt backoff=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f ok=%d",
+        std::snprintf(b, sizeof(b), "hunt backoff=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f back=%.1f ok=%d",
                       g_hunt_warps, tgt.object_index, tgt.parent_index, tgt.instance_id, tgt.x, tgt.y, nx, ny, dist,
-                      ok ? 1 : 0);
+                      back, ok ? 1 : 0);
         qa_log(b);
         return;
     }
@@ -730,11 +774,13 @@ void hunt_step() {
     // warp_cursor (1-2 frames of lag): 26/29 hits in s344/s346/s348 had cur_off
     // 39-302 px. It applies only to moving guard targets (gate_tgt), where
     // the snapshot cursor is fresh (cursor_snapped=0, servo on every snapshot).
-    // One backoff is allowed per target approach; after it, the floor is
-    // relaxed (guard melee 7.0, regular 9.0, crawler 5.0) so a fast target
-    // cannot loop or stall the swing when the backoff distance lands just
-    // under 9.4; the relaxed swing is still capped at range.
-    const bool relaxed_ok = g_hunt_backoffs > 0 &&
+    // Static guard targets: after a backoff the floor is relaxed (guard melee
+    // 6.0, regular 9.0, crawler 5.0) so a slow target sitting just under 9.4
+    // does not stall the swing; the relaxed swing is still capped at range.
+    // Moving gate targets never swing relaxed (s349d Host 200653 clicked at
+    // 8.2 under floor 6.0 and whiffed at 5.8): hunt_swing_ok only, capped at
+    // gate_max_dist.
+    const bool relaxed_ok = g_hunt_backoffs > 0 && !gate_tgt &&
         dist >= hunt_relaxed_floor(g_hunt_sub, tgt.object_index) && dist <= g_hunt_range;
     const float gate_off = std::sqrt((tgt.x - cx) * (tgt.x - cx) + (tgt.y - cy) * (tgt.y - cy));
     bool dist_ok = hunt_swing_ok(dist, g_hunt_range, tgt.object_index) || relaxed_ok;
@@ -742,9 +788,10 @@ void hunt_step() {
     bool gate_fallback = false;
     if (gate_tgt && dist_ok && g_hunt_cooldown <= 0 && !on_target) {
         // Wait for the servo to bring the fresh snapshot cursor onto the
-        // target; an approaching target gets a shorter budget (hunt_gate_wait_budget),
-        // after the budget fall back to the blind click so a target that never
-        // converges still gets swung at.
+        // target; fleeing/sideways targets get kHuntGateFallbackFrames, then
+        // fall back to the blind click so a target that never converges still
+        // gets swung at. Approaching targets are blind (on_target forced) and
+        // the budget function returns 0 for them.
         const int gate_budget = hunt_gate_wait_budget(g_hunt_radial_v, dist);
         if (g_hunt_gate_used < gate_budget) {
             ++g_hunt_gate_used;
@@ -768,16 +815,16 @@ void hunt_step() {
         (gate_tgt ? (on_target || gate_fallback) : on_target);
     if (swing_ready) {
         if (gate_tgt) {
-            char gb[288];
+            char gb[320];
             std::snprintf(gb, sizeof(gb),
-                          "hunt gate click wait=%d off=%.1f dist=%.1f cur=(%.1f,%.1f) tgt=(%.1f,%.1f) ppos=(%.1f,%.1f) v=%.2f%s",
+                          "hunt gate click wait=%d off=%.1f dist=%.1f cur=(%.1f,%.1f) tgt=(%.1f,%.1f) ppos=(%.1f,%.1f) v=%.2f blind=%d on=%d%s",
                           g_hunt_gate_used, gate_off, dist, cx, cy, tgt.x, tgt.y,
                           snap.local_player.x, snap.local_player.y, g_hunt_radial_v,
+                          blind_now ? 1 : 0, on_target ? 1 : 0,
                           gate_fallback ? " fallback=1" : "");
             qa_log(gb);
         }
         g_hunt_cursor_snapped = 0;
-        g_hunt_backoffs = 0;
         g_hunt_gate_used = 0;
         const uint32_t prev_warp_snap = g_hunt_warp_snap;
         const uint32_t warp_delta = (prev_warp_snap != 0 && snap.seq >= prev_warp_snap)
@@ -787,6 +834,7 @@ void hunt_step() {
         ui::inject_raw_mouse_button(0, true);
         g_click_releases.push_back({0, 5, false, -1, -1});
         g_hunt_cooldown = g_hunt_sub ? 8 : 16;
+        g_hunt_post_swing = kHuntPostSwingGrace;
         ++g_hunt_swings;
         g_hunt_swung_id = tgt.instance_id;
         char b[320];
@@ -1013,6 +1061,7 @@ void finishall_step() {
                 g_hunt_prev_snap = 0;
                 g_hunt_radial_v = 0.0f;
                 g_hunt_gate_used = 0;
+                g_hunt_post_swing = 0;
                 g_hunt_swung_id = 0;
                 g_hunt_lock_id = 0;
                 g_hunt_beyond = false;
@@ -1482,6 +1531,7 @@ void run_script_tick(int frame_counter) {
             g_hunt_prev_snap = 0;
             g_hunt_radial_v = 0.0f;
             g_hunt_gate_used = 0;
+            g_hunt_post_swing = 0;
             g_hunt_swung_id = 0;
             g_hunt_lock_id = 0;
             g_hunt_beyond = false;
