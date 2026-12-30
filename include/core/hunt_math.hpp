@@ -101,7 +101,8 @@ inline constexpr int hunt_aim_cap(bool is_guard) {
 // Moving-target guard flow (s351f/s349d/s351g; gate-v4.2). Stationary targets
 // die to the blind warp_cursor swing as before (100945 hit at 10.0 with the
 // snapshot cursor 239 px off). A guard hunt on a target that displaced more
-// than kHuntMoveDist from where the hunt first saw it uses the lead flow:
+// than kHuntMoveDist (186: kHuntMoveDistCrawler, 1.0 px) from where the hunt
+// first saw it uses the lead flow:
 // (1) lead the warp: standoff = D - frames * radial_speed (v + = away from
 // the player, px per snapshot). Per object, from the s351g hit/miss table:
 //   - 170/183 fleeing/sideways: D 11, 2 frames (settle 1 -> click at F+2 lands
@@ -115,12 +116,17 @@ inline constexpr int hunt_aim_cap(bool is_guard) {
 //     (14.0 - 3v), clamped so a fleeing target keeps click >= 12.5; approach
 //     capped at 13.3 + |v| -> click 13.3. Gate clicks below 12.4 are rejected
 //     (hunt_gate_min_dist).
-//   - 186 (settle 1 always): the hit lands one frame after the click, so the
-//     lead is computed from the hit frame: standoff = 7.5 - 3v, clamp [3.6,10]
-//     (v=+1.5 -> 3.6 -> click F+2 6.6 -> hit-frame 8.1; s351g 186 101061 fled
-//     +1.5: clicks 7.0 -> hit-frame 8.5 whiffed twice). Clicks whose hit-frame
-//     distance (click + v) leaves [6.5, 8.15] are rejected; 186 is optional.
-//     (8.15, not 8.05: the clamp 3.6 at v=+1.5 puts the hit-frame at 8.1.)
+//   - 186 (settle 1 always, cursor_snapped 0 always): click_d = clamp(7.5 - v,
+//     6.5, 8.0), standoff = click_d - 2v, upper clamp min(10, 8 - 2v) so the
+//     click frame F+2 (= click_d) stays <= gate max 8.0. v=+1.5 -> S 3.5
+//     (click 6.5, hit 8.0); v=+1.6 -> S 3.3 (6.5 / 8.1); v=0 -> 7.5; v=-0.6 ->
+//     9.2 (8.0 / 7.4); v=-1 -> 10 (8.0 / 7.0). Clicks whose hit-frame distance
+//     (click + v) leaves [6.5, 8.15] are rejected; 186 is optional.
+//   - static 186 warp lands at 7.5 (kHuntStaticStandoffCrawler) instead of the
+//     script standoff 4.0: 4.0 was inside the 6.5 too-close floor, so every
+//     static warp went backoff -> blind 11.5 whiff (s351g2 101061). Static 186
+//     also never swings past the 8.0 moving window; verify window is 8 frames
+//     (186 shoots back ~13-14 frames after a close warp; 20 frames = death).
 // (2) post-swing grace 2 frames: a hit lands on the next game frame, a
 // backoff/warp issued before that cancels the pending hit (s351f 101058 swing
 // off 2.8 dist 11.5 killed by backoff 1 frame later).
@@ -137,6 +143,7 @@ inline constexpr int hunt_aim_cap(bool is_guard) {
 // backoff lands at 14+|v| (cap 22); guard cooldown is 3 frames and is cleared
 // by a backoff.
 inline constexpr float kHuntMoveDist = 2.5f;
+inline constexpr float kHuntMoveDistCrawler = 1.0f;
 inline constexpr int kHuntGateFallbackFrames = 8;
 inline constexpr int kHuntGateFleeingBudget = 2;
 inline constexpr int kHuntPostSwingGrace = 2;
@@ -146,11 +153,13 @@ inline constexpr float kHuntLeadApproachExtra = 0.5f;
 inline constexpr float kHuntLeadTargetDist184 = 12.8f;
 inline constexpr float kHuntLeadHitTargetDist184 = 14.0f;
 inline constexpr float kHuntLeadTargetDistCrawler = 7.5f;
-inline constexpr float kHuntLeadCrawlerFrames = 3.0f;
 inline constexpr float kHuntLeadMinStandoffMelee = 4.0f;
-inline constexpr float kHuntLeadMinStandoffCrawler = 3.6f;
+inline constexpr float kHuntLeadMinStandoffCrawler = 3.0f;
 inline constexpr float kHuntLeadMaxStandoff = 20.0f;
 inline constexpr float kHuntLeadMaxStandoffCrawler = 10.0f;
+inline constexpr float kHuntStaticStandoffCrawler = 7.5f;
+inline constexpr int kHuntVerifyFrames = 20;
+inline constexpr int kHuntVerifyFramesCrawler = 8;
 inline constexpr float kHuntLeadMaxRadialSpeed = 6.0f;
 inline constexpr float kHuntMovingMaxSwingDist = 14.5f;
 inline constexpr float kHuntMovingMaxSwingDist184 = 13.5f;
@@ -167,8 +176,11 @@ inline constexpr float kHuntBackoffApproachBase = 14.0f;
 inline constexpr float kHuntBackoffApproachMax = 22.0f;
 inline constexpr float kHuntLeadClickMargin = 0.2f;
 
-inline constexpr bool hunt_target_moving(float moved_dist) {
-    return moved_dist > kHuntMoveDist;
+inline constexpr float hunt_move_dist(int object_index) {
+    return object_index == 186 ? kHuntMoveDistCrawler : kHuntMoveDist;
+}
+inline constexpr bool hunt_target_moving(int object_index, float moved_dist) {
+    return moved_dist > hunt_move_dist(object_index);
 }
 inline constexpr bool hunt_is_approach(float radial_v) {
     return radial_v < kHuntApproachV;
@@ -199,21 +211,41 @@ inline constexpr bool hunt_crawler_hit_ok(float dist, float radial_v) {
 inline constexpr bool hunt_gate_approach_too_close(float dist, int object_index) {
     return object_index != 186 && dist < kHuntGateApproachMinDist;
 }
+// Static warp standoff: 186 lands at 7.5 (confirmed static hits 7.0-7.5,
+// s334/s339); every other object keeps the script standoff.
+inline constexpr float hunt_static_standoff(int object_index, float fallback) {
+    return object_index == 186 ? kHuntStaticStandoffCrawler : fallback;
+}
+// Verify window after the last allowed swing (snapshots waiting for the swung
+// target to leave the active list).
+inline constexpr int hunt_verify_frames(int object_index) {
+    return object_index == 186 ? kHuntVerifyFramesCrawler : kHuntVerifyFrames;
+}
+// 186 moving click-frame distance: clamp(7.5 - v, 6.5, 8.0). v=+1.5 -> 6.5
+// (hit-frame 8.0); v=+1.6 -> 6.5 (8.1); v=0 -> 7.5; v=-0.6 -> 8.0 (7.4);
+// v=-1 -> 8.0 (7.0).
+inline constexpr float hunt_crawler_click_dist(float radial_speed) {
+    float v = radial_speed;
+    if (v > kHuntLeadMaxRadialSpeed) v = kHuntLeadMaxRadialSpeed;
+    if (v < -kHuntLeadMaxRadialSpeed) v = -kHuntLeadMaxRadialSpeed;
+    float d = kHuntLeadTargetDistCrawler - v;
+    if (d < kHuntGateMinDistCrawler) d = kHuntGateMinDistCrawler;
+    if (d > kHuntMovingMaxSwingDistCrawler) d = kHuntMovingMaxSwingDistCrawler;
+    return d;
+}
 inline constexpr float hunt_lead_standoff(int object_index, float radial_speed) {
     float v = radial_speed;
     if (v > kHuntLeadMaxRadialSpeed) v = kHuntLeadMaxRadialSpeed;
     if (v < -kHuntLeadMaxRadialSpeed) v = -kHuntLeadMaxRadialSpeed;
     if (object_index == 186) {
-        // settle 1: standoff such that the hit frame (standoff + 3v) lands at
-        // kHuntLeadTargetDistCrawler = 7.5. Approach cap: the click frame (F+2)
-        // is standoff + 2v and must stay <= kHuntMovingMaxSwingDistCrawler, or
-        // need_warp re-fires every 2 frames with no click (v in (-1, -0.5):
-        // v=-0.6 -> S=9.2 -> click 8.0, hit-frame 7.4; s351g 186 fled +1.5 is
-        // unaffected: cap 5 > clamp 3.6).
+        // settle 1: click frame F+2 = click_d, hit frame F+3 = click_d + v.
+        // standoff = click_d - 2v, upper clamp min(10, 8 - 2v) so the click
+        // frame stays <= gate max 8.0; floor 3.0 keeps the warp in front of
+        // the target for absurd speeds (hit gate rejects those clicks).
+        float s = hunt_crawler_click_dist(v) - kHuntLeadFrames * v;
         float hi = kHuntLeadMaxStandoffCrawler;
         const float cap = kHuntMovingMaxSwingDistCrawler - kHuntLeadFrames * v;
         if (cap < hi) hi = cap;
-        float s = kHuntLeadTargetDistCrawler - kHuntLeadCrawlerFrames * v;
         if (s > hi) s = hi;
         if (s < kHuntLeadMinStandoffCrawler) s = kHuntLeadMinStandoffCrawler;
         return s;

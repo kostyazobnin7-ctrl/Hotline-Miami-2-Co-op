@@ -68,9 +68,15 @@ static_assert(kHuntAimCapGuard + kHuntAimCapNormal == 47, "pre-aim caps");
 // gate-v4 moving guard targets: displacement > 2.5 px from the hunt start
 // enables the lead flow; static targets (186 100945, 231 101178, 170 100783
 // standing) stay on the blind flow.
-static_assert(hunt_target_moving(2.6f), "2.6 px displacement -> moving guard flow");
-static_assert(!hunt_target_moving(2.4f), "2.4 px displacement -> blind flow");
-static_assert(!hunt_target_moving(0.0f), "static 186 100945 stays blind");
+static_assert(hunt_target_moving(170, 2.6f), "2.6 px displacement -> moving guard flow");
+static_assert(!hunt_target_moving(170, 2.4f), "2.4 px displacement -> blind flow");
+static_assert(!hunt_target_moving(186, 0.0f), "static 186 100945 stays blind");
+// gate-v4.2.2: 186 flips to the moving gate flow after 1.0 px (s351g2 101061
+// displaced 1.56 px and was still classified static -> blind swing at 11.5).
+static_assert(hunt_move_dist(186) == 1.0f, "186 moving threshold 1.0 px");
+static_assert(hunt_target_moving(186, 1.1f) && hunt_target_moving(186, 1.56f),
+              "186 1.1/1.56 px displacement -> moving gate flow");
+static_assert(!hunt_target_moving(186, 0.9f), "186 0.9 px displacement -> still static");
 // gate-v4.2 per-object cursor-gate click windows (s351g hit/miss table):
 // 170/183 min 9.4, 184 min 12.4 (click 11.0 fleeing whiffed, 12.3 MISS,
 // 12.4-14.0 hit), 186 min 6.5; approach melee floor 12.6 (200777 12.5 MISS);
@@ -143,12 +149,27 @@ static_assert(hunt_lead_standoff(184, -6.0f) + (-6.0f) <= 13.5f, "184 v=-6 click
 // Fast fleeing 184: click floor holds at 12.5 (gate min 12.4 + 0.1).
 static_assert(hunt_lead_standoff(184, 2.4f) + 4.8f > 12.49f && hunt_lead_standoff(184, 2.4f) + 4.8f < 12.51f,
               "184 fleeing 2.4 -> click floor 12.5");
-// 186 (settle 1, hit-frame lead): standoff = 7.5 - 3v, clamp [3.6, 10].
-static_assert(hunt_lead_standoff(186, 1.5f) == 3.6f, "s351g 186 fleeing +1.5 -> standoff 3.6");
-static_assert(hunt_lead_standoff(186, 1.5f) + 3.0f > 6.59f && hunt_lead_standoff(186, 1.5f) + 3.0f < 6.61f,
-              "186 fleeing +1.5 click 6.6");
-static_assert(hunt_lead_standoff(186, 1.5f) + 4.5f > 8.09f && hunt_lead_standoff(186, 1.5f) + 4.5f < 8.11f,
-              "186 fleeing +1.5 hit-frame 8.1");
+// 186 (gate-v4.2.2, settle 1): click_d = clamp(7.5 - v, 6.5, 8.0),
+// standoff S = click_d - 2v, upper clamp min(10, 8 - 2v), floor 3.0.
+static_assert(hunt_crawler_click_dist(1.5f) == 6.5f, "click_d(1.5) = 6.5");
+static_assert(hunt_crawler_click_dist(1.6f) == 6.5f, "click_d(1.6) = 6.5");
+static_assert(hunt_crawler_click_dist(1.0f) == 6.5f, "click_d(1.0) = 6.5");
+static_assert(hunt_crawler_click_dist(0.5f) == 7.0f, "click_d(0.5) = 7.0");
+static_assert(hunt_crawler_click_dist(0.0f) == 7.5f, "click_d(0) = 7.5");
+static_assert(hunt_crawler_click_dist(-0.6f) == 8.0f, "click_d(-0.6) = 8.0");
+static_assert(hunt_crawler_click_dist(-1.0f) == 8.0f, "click_d(-1.0) = 8.0");
+// v=+1.5: S 3.5 -> click 6.5, hit 8.0. v=+1.6: S 3.3 -> click 6.5, hit 8.1.
+static_assert(hunt_lead_standoff(186, 1.5f) == 3.5f, "186 fleeing +1.5 -> standoff 3.5");
+static_assert(hunt_lead_standoff(186, 1.5f) + 3.0f > 6.49f && hunt_lead_standoff(186, 1.5f) + 3.0f < 6.51f,
+              "186 fleeing +1.5 click 6.5");
+static_assert(hunt_lead_standoff(186, 1.5f) + 4.5f > 7.99f && hunt_lead_standoff(186, 1.5f) + 4.5f < 8.01f,
+              "186 fleeing +1.5 hit-frame 8.0");
+static_assert(hunt_lead_standoff(186, 1.6f) > 3.29f && hunt_lead_standoff(186, 1.6f) < 3.31f,
+              "186 fleeing +1.6 -> standoff 3.3");
+static_assert(hunt_lead_standoff(186, 1.6f) + 3.2f > 6.49f && hunt_lead_standoff(186, 1.6f) + 3.2f < 6.51f,
+              "186 fleeing +1.6 click 6.5");
+static_assert(hunt_lead_standoff(186, 1.6f) + 4.8f > 8.09f && hunt_lead_standoff(186, 1.6f) + 4.8f < 8.11f,
+              "186 fleeing +1.6 hit-frame 8.1");
 static_assert(hunt_lead_standoff(186, 1.0f) > 4.49f && hunt_lead_standoff(186, 1.0f) < 4.51f,
               "186 fleeing +1 -> 4.5");
 static_assert(hunt_lead_standoff(186, 0.0f) == 7.5f, "186 sideways -> 7.5");
@@ -182,13 +203,22 @@ static_assert(hunt_lead_standoff(186, -0.51f) + 2.0f * (-0.51f) <= 8.01f,
 static_assert(hunt_lead_standoff(186, -1.2f) + 2.0f * (-1.2f) <= 8.01f &&
               hunt_lead_standoff(186, -1.2f) == 10.0f,
               "186 approach -1.2 standoff 10, click <= 8.0");
-static_assert(hunt_lead_standoff(186, 2.4f) == 3.6f, "186 fleeing 2.4 unaffected by click cap");
-static_assert(hunt_lead_standoff(186, 20.0f) == 3.6f, "absurd radial speed clamps to min standoff 3.6");
+static_assert(hunt_lead_standoff(186, 2.4f) == 3.0f, "186 fast flee clamps to floor 3.0");
+static_assert(hunt_lead_standoff(186, 20.0f) == 3.0f, "absurd radial speed clamps to min standoff 3.0");
 // 186 hit-frame distance = click + radial_v must stay in [6.5, 8.15].
-// v=+1.5 standoff 3.6 -> click 6.6 -> hit-frame 8.1 passes; 7.0 -> 8.5 fails.
-static_assert(hunt_crawler_hit_ok(6.5f, 1.5f) && hunt_crawler_hit_ok(6.6f, 1.5f),
-              "186 fleeing click 6.5/6.6 -> hit-frame 8.0/8.1 ok");
+// v=+1.5 standoff 3.5 -> click 6.5 -> hit-frame 8.0; v=+1.6 click 6.5 -> 8.1.
+static_assert(hunt_crawler_hit_ok(6.5f, 1.5f) && hunt_crawler_hit_ok(6.5f, 1.6f),
+              "186 fleeing click 6.5 -> hit-frame 8.0/8.1 ok");
 static_assert(!hunt_crawler_hit_ok(7.0f, 1.5f), "s351g 101061 click 7.0 -> hit-frame 8.5 rejected");
+// Static 186 warp standoff 7.5; other objects keep the script standoff.
+static_assert(hunt_static_standoff(186, 4.0f) == 7.5f, "static 186 standoff 7.5");
+static_assert(hunt_static_standoff(186, 13.0f) == 7.5f, "static 186 standoff 7.5 (guard)");
+static_assert(hunt_static_standoff(170, 10.0f) == 10.0f, "static 170 keeps script standoff");
+static_assert(hunt_static_standoff(184, 13.0f) == 13.0f, "static 184 keeps script standoff");
+// Verify window: 186 8 frames (<= 8), everything else 20.
+static_assert(hunt_verify_frames(186) == 8 && hunt_verify_frames(186) <= 8, "186 verify window 8");
+static_assert(hunt_verify_frames(170) == 20 && hunt_verify_frames(184) == 20,
+              "melee verify window 20");
 static_assert(hunt_crawler_hit_ok(8.0f, -1.0f), "186 click 8.0 -> hit-frame 7.0 ok");
 static_assert(!hunt_crawler_hit_ok(7.0f, -1.5f), "186 click 7.0 v=-1.5 -> hit-frame 5.5 rejected (hit-frame gate)");
 static_assert(!hunt_crawler_hit_ok(5.0f, 0.0f), "186 hit-frame below 6.5 rejected");
