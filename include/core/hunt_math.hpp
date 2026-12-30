@@ -141,6 +141,7 @@ inline constexpr float kHuntMovingMaxSwingDistCrawler = 8.0f;
 inline constexpr float kHuntApproachV = -0.5f;
 inline constexpr float kHuntBackoffApproachBase = 14.0f;
 inline constexpr float kHuntBackoffApproachMax = 22.0f;
+inline constexpr float kHuntLeadClickMargin = 0.2f;
 
 inline constexpr bool hunt_target_moving(float moved_dist) {
     return moved_dist > kHuntMoveDist;
@@ -158,7 +159,16 @@ inline constexpr float hunt_lead_standoff(int object_index, float radial_speed) 
     if (v < -kHuntLeadMaxRadialSpeed) v = -kHuntLeadMaxRadialSpeed;
     const bool crawler = object_index == 186;
     const float target = crawler ? kHuntLeadTargetDistCrawler : kHuntLeadTargetDistMelee;
-    const float hi = crawler ? kHuntLeadMaxStandoffCrawler : kHuntLeadMaxStandoff;
+    float hi = crawler ? kHuntLeadMaxStandoffCrawler : kHuntLeadMaxStandoff;
+    if (!crawler && hunt_is_approach(v)) {
+        // Approach melee target settles 0: the blind click fires one frame
+        // after the warp at dist = standoff + v. Cap the standoff so that
+        // frame stays inside the moving swing window; otherwise need_warp
+        // (dist > gate_max_dist) re-wires the warp every frame at steady
+        // approach speed (s349d 100784 v=-4.49: 19.98 -> 15.49 > 14.5).
+        const float cap = hunt_moving_max_swing_dist(object_index) - v - kHuntLeadClickMargin;
+        if (cap < hi) hi = cap;
+    }
     const float lo = crawler ? kHuntLeadMinStandoffCrawler : kHuntLeadMinStandoffMelee;
     float s = target - kHuntLeadFrames * v;
     if (s < lo) s = lo;

@@ -80,6 +80,15 @@ static_assert(hunt_lead_standoff(183, 2.5f) > 5.9f && hunt_lead_standoff(183, 2.
 static_assert(hunt_lead_standoff(170, -3.0f) == 17.0f, "s349d 200653 v=-3 -> lead 17");
 static_assert(hunt_lead_standoff(170, -6.0f) == 20.0f, "v=-6 -> lead 20");
 static_assert(hunt_lead_standoff(170, -20.0f) == 20.0f, "radial speed clamps to +-6 -> lead 20");
+// Approach lead cap: click frame dist = standoff + v must stay <= moving max,
+// else need_warp re-fires every frame (s349d 100784 v=-4.49, 184 v=-3).
+static_assert(hunt_lead_standoff(170, -4.5f) + (-4.5f) <= 14.5f, "170 v=-4.5 clicks at <= 14.5");
+static_assert(hunt_lead_standoff(170, -4.5f) + (-4.5f) > 14.0f, "170 v=-4.5 lead stays near the cap");
+static_assert(hunt_lead_standoff(184, -3.0f) + (-3.0f) <= 13.5f, "184 v=-3 clicks at <= 13.5");
+static_assert(hunt_lead_standoff(184, -3.0f) + (-3.0f) > 13.0f, "184 v=-3 lead stays near the cap");
+static_assert(hunt_lead_standoff(184, -6.0f) + (-6.0f) <= 13.5f, "184 v=-6 clicks at <= 13.5");
+static_assert(hunt_lead_standoff(170, -3.0f) + (-3.0f) <= 14.5f, "170 v=-3 unchanged lead 17 -> 14");
+static_assert(hunt_lead_standoff(186, -3.0f) == 10.0f, "crawler approach cap untouched");
 // s351e f783 184 100947 moved 1.2-2.4 px/f away: 11 - 2*2.4 = 6.2.
 static_assert(hunt_lead_standoff(184, 2.4f) > 6.1f && hunt_lead_standoff(184, 2.4f) < 6.3f,
               "184 lead standoff ~6.2");
