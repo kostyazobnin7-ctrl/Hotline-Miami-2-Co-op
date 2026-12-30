@@ -623,11 +623,13 @@ void hunt_step() {
         --g_hunt_post_swing;
         return;
     }
-    // Moving guard targets (gate-v4; see hunt_math.hpp): lead the warp by the
-    // radial speed; approaching targets click blind on the first dist_ok frame
-    // (no cursor wait, no servo raw-move inject: s349d Host 200653 and client
-    // 101058 died on the wait frame), fleeing/sideways ones wait for the fresh
-    // snapshot cursor and fall back to the blind click.
+    // Moving guard targets (gate-v4.2; see hunt_math.hpp): lead the warp by
+    // the radial speed per object; approaching targets click blind on the first
+    // dist_ok frame (settle 0, no cursor wait, no servo raw-move inject);
+    // fleeing/sideways melee targets get kHuntGateFleeingBudget wait frames and
+    // an 8 px on-target tolerance (s351g 184 101056: off 5.2 missed the 5 px
+    // tol, servo then threw the cursor to 57 px and the click landed 62 ms
+    // late); 186 waits 0 frames and clicks blind on the first dist_ok frame.
     const bool gate_tgt = g_hunt_sub && g_hunt_moving;
     const bool gate_approach = gate_tgt && hunt_is_approach(g_hunt_radial_v);
     const float gate_max_dist = hunt_moving_max_swing_dist(tgt.object_index);
@@ -639,6 +641,22 @@ void hunt_step() {
         // whiff class) and cursor_snapped is not needed.
         on_target = true;
         blind_now = true;
+    } else if (gate_tgt) {
+        const float off_cur = std::sqrt((tgt.x - cx) * (tgt.x - cx) + (tgt.y - cy) * (tgt.y - cy));
+        const int gate_budget_pre = hunt_gate_wait_budget(g_hunt_radial_v, dist, tgt.object_index);
+        if (hunt_gate_on_target(off_cur)) {
+            on_target = true;
+            g_hunt_aim_settle = 0;
+        } else if (g_hunt_aim_settle > 0) {
+            --g_hunt_aim_settle;
+            on_target = hunt_gate_on_target(off_cur);
+        } else if (gate_budget_pre > 0 && g_hunt_gate_used < gate_budget_pre) {
+            float err = 0.0f;
+            on_target = servo_aim_once(snap, tgt.x, tgt.y, kHuntGateOnTol, err);
+            if (!on_target) g_hunt_aim_settle = 1;
+        } else {
+            on_target = false;
+        }
     } else if (g_hunt_cursor_snapped > 0) {
         // warp_cursor() put the cursor exactly on the target; the QA snapshot
         // cursor lags behind, so do not let servo_aim_once misread it (s322:
@@ -732,7 +750,11 @@ void hunt_step() {
         qa_log(b);
         return;
     }
-    const bool too_close = hunt_swing_too_close(dist, tgt.object_index);
+    // Approach melee clicks under 12.6 px whiff (s351g partial 200777 click
+    // 12.5 MISS vs 101058 click 13.0 HIT): treat as too close -> backoff to
+    // 14+|v| (the next frame starts ~14 px out) and click there.
+    const bool too_close = hunt_swing_too_close(dist, tgt.object_index) ||
+        (gate_approach && hunt_gate_approach_too_close(dist, tgt.object_index));
     const bool backoff_allowed = too_close &&
         (g_hunt_backoffs < 1 ||
          (g_hunt_backoffs < 2 &&
@@ -761,6 +783,12 @@ void hunt_step() {
         g_hunt_cursor_snapped = gate_tgt ? 0 : 2;
         g_hunt_aim_settle = 0;
         g_hunt_gate_used = 0;
+        // gate-v4.2: after a backoff the next frame must be able to click
+        // (s351g 200777: the 8-frame guard cooldown burned the post-backoff
+        // window 13.5/13.7 px and the click landed at 10.8 -> whiff). Guard
+        // holds are 3 frames, so the button release lands on the backoff frame
+        // or earlier.
+        g_hunt_cooldown = 0;
         ++g_hunt_backoffs;
         char b[256];
         std::snprintf(b, sizeof(b), "hunt backoff=%d tgt(obj=%d,par=%d,id=%d) pos=(%.1f,%.1f) -> (%.1f,%.1f) dist=%.1f back=%.1f ok=%d",
@@ -784,15 +812,26 @@ void hunt_step() {
         dist >= hunt_relaxed_floor(g_hunt_sub, tgt.object_index) && dist <= g_hunt_range;
     const float gate_off = std::sqrt((tgt.x - cx) * (tgt.x - cx) + (tgt.y - cy) * (tgt.y - cy));
     bool dist_ok = hunt_swing_ok(dist, g_hunt_range, tgt.object_index) || relaxed_ok;
-    if (gate_tgt && dist > gate_max_dist) dist_ok = false;
+    if (gate_tgt) {
+        // gate-v4.2 per-object click window: min 9.4 general, 12.4 for 184
+        // (s351g 101056 clicked at 11.0 and whiffed; hits 12.4-14.0; 12.3
+        // was a miss), 6.5 for 186; approach melee floor 12.6 (200777 12.5
+        // MISS); moving cap 14.5 / 13.5 / 8.0. For 186 the hit-frame distance
+        // (click + radial_v: the hit lands one frame after the click, s351g
+        // fleeing v=+1.5 click 7.0 -> hit-frame 8.5 whiffed twice) must stay
+        // in [6.5, 8.15].
+        if (dist > gate_max_dist) dist_ok = false;
+        if (!hunt_gate_min_dist_ok(dist, tgt.object_index)) dist_ok = false;
+        if (gate_approach && hunt_gate_approach_too_close(dist, tgt.object_index)) dist_ok = false;
+        if (tgt.object_index == 186 && !hunt_crawler_hit_ok(dist, g_hunt_radial_v)) dist_ok = false;
+    }
     bool gate_fallback = false;
     if (gate_tgt && dist_ok && g_hunt_cooldown <= 0 && !on_target) {
         // Wait for the servo to bring the fresh snapshot cursor onto the
-        // target; fleeing/sideways targets get kHuntGateFallbackFrames, then
-        // fall back to the blind click so a target that never converges still
-        // gets swung at. Approaching targets are blind (on_target forced) and
-        // the budget function returns 0 for them.
-        const int gate_budget = hunt_gate_wait_budget(g_hunt_radial_v, dist);
+        // target: fleeing/sideways melee targets get kHuntGateFleeingBudget = 2
+        // frames, then fall back to the blind click; approaching targets and
+        // 186 get 0 wait frames (click blind on the first dist_ok frame).
+        const int gate_budget = hunt_gate_wait_budget(g_hunt_radial_v, dist, tgt.object_index);
         if (g_hunt_gate_used < gate_budget) {
             ++g_hunt_gate_used;
             char gb[288];
@@ -820,7 +859,7 @@ void hunt_step() {
                           "hunt gate click wait=%d off=%.1f dist=%.1f cur=(%.1f,%.1f) tgt=(%.1f,%.1f) ppos=(%.1f,%.1f) v=%.2f blind=%d on=%d%s",
                           g_hunt_gate_used, gate_off, dist, cx, cy, tgt.x, tgt.y,
                           snap.local_player.x, snap.local_player.y, g_hunt_radial_v,
-                          blind_now ? 1 : 0, on_target ? 1 : 0,
+                          (blind_now || gate_fallback) ? 1 : 0, on_target ? 1 : 0,
                           gate_fallback ? " fallback=1" : "");
             qa_log(gb);
         }
@@ -832,8 +871,11 @@ void hunt_step() {
         game::warp_cursor(tgt.x, tgt.y);
         log_cur_op("swing", 3);
         ui::inject_raw_mouse_button(0, true);
-        g_click_releases.push_back({0, 5, false, -1, -1});
-        g_hunt_cooldown = g_hunt_sub ? 8 : 16;
+        // Guard hunts hold 3 frames (2 grace frames + release on the backoff
+        // frame) and cool down 3 frames (was 8: 133 ms in solo, the whole
+        // post-backoff window; s351g 200777).
+        g_click_releases.push_back({0, g_hunt_sub ? 3 : 5, false, -1, -1});
+        g_hunt_cooldown = g_hunt_sub ? 3 : 16;
         g_hunt_post_swing = kHuntPostSwingGrace;
         ++g_hunt_swings;
         g_hunt_swung_id = tgt.instance_id;
